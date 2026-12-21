@@ -64,7 +64,22 @@ jobs:
             ./build_windows.sh
           else
             ./build_macos.sh "${TARGET#macos-}"
-            hdiutil verify "dist/YingShi-$YINGSHI_VERSION-$TARGET.dmg"
+            dmg="dist/YingShi-$YINGSHI_VERSION-$TARGET.dmg"
+            for attempt in 1 2 3 4 5; do
+              if output=$(LC_ALL=C hdiutil verify "$dmg" 2>&1); then
+                printf '%s\n' "$output"
+                break
+              else
+                status=$?
+              fi
+              printf '%s\n' "$output" >&2
+              if [[ "$attempt" == 5 || "$output" != *"Resource temporarily unavailable"* ]]; then
+                exit "$status"
+              fi
+              delay=$((2 ** attempt))
+              printf 'DMG verification attempt %d failed. Retrying in %d seconds.\n' "$attempt" "$delay"
+              sleep "$delay"
+            done
             bundle=build/macos
             if [[ "$TARGET" == macos-x64 ]]; then bundle=build/macos-x64; fi
             runtime="$bundle/好看视频.app/Contents/Resources/runtime"
