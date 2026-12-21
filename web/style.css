@@ -77,6 +77,9 @@ dialog label:has(input[type=checkbox]) {display:flex;align-items:center;gap:9px}
 .settings-notice,.config-status,#subscriptionStatus {color:var(--accent);overflow-wrap:anywhere}
 .advanced-dialog {width:640px}
 .app-update {display:grid;gap:12px;padding:22px 26px;border-bottom:1px solid var(--line)}
+#downloadSettingsForm {display:grid;gap:10px}
+#downloadWorkers {width:8rem}
+#downloadSettingsNotice:empty {display:none}
 .network-addresses {display:grid;gap:14px}
 .network-addresses>div {display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 .network-addresses code {padding:8px;background:#0003;color:var(--accent);overflow-wrap:anywhere}
@@ -143,6 +146,11 @@ dialog label:has(input[type=checkbox]) {display:flex;align-items:center;gap:9px}
 #downloadList article+article {border-top:1px solid var(--line)}
 #downloadList article div {flex:1;min-width:0;overflow-wrap:anywhere}
 #downloadList article .download-actions {display:flex;flex:none;gap:12px}
+#downloadList .download-actions button:last-child {color:#ffaaa3}
+@media(max-width:560px){
+  #downloadList article {flex-direction:column;align-items:stretch;gap:8px}
+  #downloadList article .download-actions {justify-content:flex-end;flex-wrap:wrap}
+}
 #downloadList small {display:block;color:var(--muted);margin:5px 0;font-size:12px}
 #downloadList .error small {color:#ffaaa3}
 #downloadNotice,.history-notice {margin:10px 24px}

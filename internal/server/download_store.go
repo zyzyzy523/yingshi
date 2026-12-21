@@ -56,6 +56,7 @@ type savedDownload struct {
 	LastModified string           `json:"last_modified,omitempty"`
 	Ranges       []savedByteRange `json:"ranges,omitempty"`
 	SingleStream bool             `json:"single_stream,omitempty"`
+	VerifyPrefix bool             `json:"verify_prefix,omitempty"`
 	Complete     bool             `json:"complete,omitempty"`
 	Playlist     string           `json:"playlist,omitempty"`
 	SegmentCount int              `json:"segment_count,omitempty"`
@@ -89,7 +90,9 @@ func (app *App) RestoreDownloads(directory string) error {
 			invalid++
 			continue
 		}
-		app.downloads[id] = job
+		if !app.removeMissingDownload(job) {
+			app.downloads[id] = job
+		}
 	}
 	if invalid > 0 {
 		return fmt.Errorf("%d 条下载记录无法恢复，已保留原文件", invalid)
@@ -120,7 +123,7 @@ func (app *App) readDownload(id string) (*downloadJob, error) {
 	if saved.Version != 1 || saved.Size < 0 || saved.Total < -1 ||
 		saved.NextSegment < 0 || saved.NextSegment > saved.SegmentCount ||
 		saved.SegmentCount > maxHLSSegments || len(saved.Ranges) > maxDownloadRanges ||
-		len(saved.Staged) > downloadWorkers {
+		len(saved.Staged) > maxDownloadWorkers {
 		return nil, errors.New("下载记录格式无效")
 	}
 	media, err := saved.Media.register(app.Registry)
@@ -133,10 +136,11 @@ func (app *App) readDownload(id string) (*downloadJob, error) {
 	checkpoint.size, checkpoint.total = saved.Size, saved.Total
 	checkpoint.etag, checkpoint.modified = saved.ETag, saved.LastModified
 	checkpoint.singleStream, checkpoint.complete = saved.SingleStream, saved.Complete
+	checkpoint.verifyPrefix = saved.VerifyPrefix
 	checkpoint.manifest, checkpoint.nextSegment = saved.Playlist, saved.NextSegment
 	job.done, job.total = saved.Size, saved.Total
 	part := app.downloadPartPath(job)
-	if info, err := os.Lstat(part); saved.HasPartial || err == nil && info.Mode().IsRegular() {
+	if info, err := os.Lstat(part); saved.HasPartial || saved.Size > 0 || err == nil && info.Mode().IsRegular() {
 		checkpoint.path = part
 	}
 	if len(saved.Ranges) > 0 {
@@ -152,6 +156,9 @@ func (app *App) readDownload(id string) (*downloadJob, error) {
 		}
 		if start != saved.Total {
 			return nil, errors.New("下载分块记录不完整")
+		}
+		if job.done > 0 {
+			checkpoint.path = part
 		}
 	}
 	if saved.Playlist != "" {
@@ -187,7 +194,7 @@ func (app *App) saveDownload(job *downloadJob) error {
 	record := savedDownload{Version: 1, Title: job.title, Started: job.started, Media: job.upstream, Origin: job.origin,
 		HasPartial: checkpoint.path != "", Size: checkpoint.size, Total: checkpoint.total,
 		ETag: checkpoint.etag, LastModified: checkpoint.modified,
-		SingleStream: checkpoint.singleStream, Complete: checkpoint.complete,
+		SingleStream: checkpoint.singleStream, VerifyPrefix: checkpoint.verifyPrefix, Complete: checkpoint.complete,
 		Playlist: checkpoint.manifest, SegmentCount: checkpoint.segmentCount, NextSegment: checkpoint.nextSegment}
 	for _, r := range checkpoint.ranges {
 		record.Ranges = append(record.Ranges, savedByteRange{End: r.end, Written: r.written})
@@ -217,13 +224,52 @@ func (app *App) saveDownload(job *downloadJob) error {
 	return os.Rename(temp.Name(), filepath.Join(app.downloadStore, job.id+".json"))
 }
 
-func (app *App) removeDownloadRecord(job *downloadJob) {
+func (app *App) removeDownloadRecord(job *downloadJob) error {
 	if app.downloadStore == "" {
-		return
+		return nil
 	}
 	if err := os.Remove(filepath.Join(app.downloadStore, job.id+".json")); err != nil && !os.IsNotExist(err) {
 		fmt.Fprintln(os.Stderr, "无法清理下载记录：", err)
+		return errors.New("无法删除下载记录，请检查应用数据目录权限")
 	}
+	return nil
+}
+
+// Called during startup or with downloadMu held.
+func (app *App) forgetDownload(job *downloadJob) error {
+	if err := app.removeDownloadRecord(job); err != nil {
+		return err
+	}
+	delete(app.downloads, job.id)
+	return nil
+}
+
+// Only discard a record when its expected file is definitely gone. A new
+// task may not have opened a file yet, and a running worker owns its checkpoint.
+// Called during startup or with downloadMu held.
+func (app *App) removeMissingDownload(job *downloadJob) bool {
+	var path string
+	switch job.state {
+	case "done":
+		path = job.path
+	case "paused", "error":
+		path = job.checkpoint.path
+	}
+	if path == "" {
+		return false
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		return false
+	}
+	if err := job.checkpoint.clearStagedSegments(); err != nil {
+		job.errText = "无法清理残留分片，请检查下载目录权限"
+		return false
+	}
+	if err := app.forgetDownload(job); err != nil {
+		job.errText = err.Error()
+		return false
+	}
+	return true
 }
 
 // Hash the upstream identities and byte ranges, which stay stable across

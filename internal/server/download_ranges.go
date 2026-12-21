@@ -66,8 +66,8 @@ func (app *App) saveRanges(ctx context.Context, job *downloadJob, address string
 
 	ranges := checkpoint.ranges
 	for next := 0; next < len(ranges); {
-		batch := make([]*downloadRange, 0, downloadWorkers)
-		for next < len(ranges) && len(batch) < downloadWorkers {
+		batch := make([]*downloadRange, 0, job.workers)
+		for next < len(ranges) && len(batch) < job.workers {
 			part := &ranges[next]
 			if part.written != part.end-part.start {
 				batch = append(batch, part)

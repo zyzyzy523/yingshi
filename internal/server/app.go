@@ -62,6 +62,7 @@ type App struct {
 	segmentCache    map[string]segmentEntry
 	downloadMu      sync.Mutex
 	downloads       map[string]*downloadJob
+	downloadWorkers int
 	downloadSlots   chan struct{}
 	downloadStore   string
 	downloadWG      sync.WaitGroup
@@ -96,7 +97,8 @@ func New(registry *playback.Registry, sources *source.Manager, transcoder *trans
 		Registry: registry, Sources: sources, Transcode: transcoder,
 		imageCache: map[string]imageEntry{}, imageFlight: map[string]*imageFlight{},
 		segmentCache: map[string]segmentEntry{}, downloads: map[string]*downloadJob{},
-		downloadSlots: make(chan struct{}, downloadConnectionLimit),
+		downloadWorkers: readDownloadWorkers(),
+		downloadSlots:   make(chan struct{}, maxDownloadWorkers),
 	}
 }
 

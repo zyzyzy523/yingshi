@@ -21,14 +21,19 @@ import (
 	"strings"
 	"time"
 
+	"yingshi/internal/appconfig"
 	"yingshi/internal/apppaths"
+	"yingshi/internal/jsonutil"
 	"yingshi/internal/media"
+	"yingshi/internal/source"
 )
 
 const (
-	downloadUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36"
-	maxHLSPlaylist    = 8 << 20
-	maxHLSSegments    = 4000
+	downloadUserAgent      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36"
+	maxHLSPlaylist         = 8 << 20
+	maxHLSSegments         = 4000
+	defaultDownloadWorkers = 4
+	maxDownloadWorkers     = 16
 )
 
 // downloadJob tracks one saved video.
@@ -44,6 +49,9 @@ type downloadJob struct {
 	done          int64
 	total         int64
 	retrying      bool
+	verified      int64
+	verifyTotal   int64
+	workers       int
 	cancel        context.CancelFunc
 	discardOnStop bool
 	upstream      downloadMedia
@@ -98,6 +106,37 @@ func (app *App) downloadStagePath(job *downloadJob) string {
 	return filepath.Join(app.downloadDirectory(), ".yingshi-segments-"+job.id)
 }
 
+func readDownloadWorkers() int {
+	raw, err := os.ReadFile(apppaths.DownloadSettingsPath())
+	if err == nil {
+		settings, err := jsonutil.DecodeObject(raw)
+		if workers, ok := integerValue(settings["workers"]); err == nil && ok && workers >= 1 && workers <= maxDownloadWorkers {
+			return workers
+		}
+	}
+	return defaultDownloadWorkers
+}
+
+func (app *App) downloadSettings() map[string]any {
+	app.downloadMu.Lock()
+	defer app.downloadMu.Unlock()
+	return map[string]any{"workers": app.downloadWorkers, "max_workers": maxDownloadWorkers}
+}
+
+func (app *App) saveDownloadSettings(value any) error {
+	workers, ok := integerValue(value)
+	if !ok || workers < 1 || workers > maxDownloadWorkers {
+		return fmt.Errorf("下载并发数必须是 1 到 %d 的整数", maxDownloadWorkers)
+	}
+	app.downloadMu.Lock()
+	defer app.downloadMu.Unlock()
+	if err := appconfig.WriteAtomic(apppaths.DownloadSettingsPath(), map[string]int{"workers": workers}); err != nil {
+		return errors.New("无法保存下载设置，请检查应用数据目录")
+	}
+	app.downloadWorkers = workers
+	return nil
+}
+
 func (app *App) startDownload(media, title string, origin downloadOrigin) (map[string]any, error) {
 	media = strings.TrimSpace(media)
 	entry := app.Registry.Get(strings.TrimPrefix(media, "/media/"))
@@ -121,6 +160,9 @@ func (app *App) startDownload(media, title string, origin downloadOrigin) (map[s
 		if other.state == "running" {
 			return other.snapshot(), nil
 		}
+		if app.removeMissingDownload(other) {
+			continue
+		}
 		if other.state != "done" && (job == nil || other.started > job.started) {
 			job = other
 		}
@@ -128,28 +170,27 @@ func (app *App) startDownload(media, title string, origin downloadOrigin) (map[s
 	upstream := savedDownloadMedia(media, entry)
 	if job == nil {
 		job = &downloadJob{id: downloadID(), title: title, media: media, upstream: upstream, origin: origin}
-	} else if err := job.setDownloadMedia(media, upstream); err != nil {
-		return nil, err
+	} else {
+		job.setDownloadMedia(media, upstream)
 	}
 	return app.launchDownload(job)
 }
 
-func (job *downloadJob) setDownloadMedia(route string, upstream downloadMedia) error {
+func (job *downloadJob) setDownloadMedia(route string, upstream downloadMedia) {
 	checkpoint := &job.checkpoint
 	if job.upstream.URL != upstream.URL && checkpoint.manifest == "" && checkpoint.size > 0 &&
 		downloadValidator(checkpoint.etag, checkpoint.modified) == "" && !checkpoint.complete {
-		return errors.New("新播放地址无法核对已保存的数据，请放弃该任务后重新下载")
+		checkpoint.verifyPrefix = true
 	}
 	job.media, job.upstream = route, upstream
 	checkpoint.playlist = nil
-	return nil
 }
 
 func (app *App) resumeDownload(id string) (map[string]any, error) {
 	app.downloadMu.Lock()
 	defer app.downloadMu.Unlock()
 	job := app.downloads[id]
-	if job == nil {
+	if job == nil || app.removeMissingDownload(job) {
 		return nil, errors.New("下载任务不存在")
 	}
 	if job.state == "running" || job.state == "done" {
@@ -162,9 +203,7 @@ func (app *App) resumeDownload(id string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := job.setDownloadMedia(route, job.upstream); err != nil {
-		return nil, err
-	}
+	job.setDownloadMedia(route, job.upstream)
 	return app.launchDownload(job)
 }
 
@@ -178,11 +217,11 @@ func (app *App) launchDownload(job *downloadJob) (map[string]any, error) {
 		cancel()
 		return nil, errors.New("无法保存下载记录，请检查应用数据目录")
 	}
-	resuming := job.state == "paused" || job.state == "error"
 	job.state, job.errText, job.cancel, job.discardOnStop = "running", "", cancel, false
+	job.workers = app.downloadWorkers
 	app.downloads[job.id] = job
 	result := job.snapshot()
-	app.downloadWG.Go(func() { app.runDownload(ctx, job, cancel, resuming) })
+	app.downloadWG.Go(func() { app.runDownload(ctx, job, cancel) })
 	return result, nil
 }
 
@@ -192,20 +231,23 @@ func (job *downloadJob) snapshot() map[string]any {
 	return map[string]any{"id": job.id, "title": job.title, "media": job.media, "state": job.state,
 		"done": job.done, "total": job.total, "segments": job.segments, "path": job.path,
 		"message": job.errText, "retrying": job.retrying,
+		"verified": job.verified, "verify_total": job.verifyTotal,
 		"resumable": job.state == "paused" || (job.state == "error" && job.done > 0)}
 }
 func (app *App) downloadStatus(id string) map[string]any {
 	app.downloadMu.Lock()
 	defer app.downloadMu.Unlock()
 	if id != "" {
-		if job := app.downloads[id]; job != nil {
+		if job := app.downloads[id]; job != nil && !app.removeMissingDownload(job) {
 			return job.snapshot()
 		}
 		return map[string]any{"error": "下载任务不存在"}
 	}
 	jobs := make([]*downloadJob, 0, len(app.downloads))
 	for _, job := range app.downloads {
-		jobs = append(jobs, job)
+		if !app.removeMissingDownload(job) {
+			jobs = append(jobs, job)
+		}
 	}
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].started > jobs[j].started })
 	items := make([]map[string]any, 0, len(jobs))
@@ -236,6 +278,20 @@ func (app *App) openDownloadDirectory() error {
 	return nil
 }
 
+// Deleting a record leaves the video and any partial data on disk.
+func (app *App) deleteDownloadRecord(id string) error {
+	app.downloadMu.Lock()
+	defer app.downloadMu.Unlock()
+	job := app.downloads[id]
+	if job == nil {
+		return nil
+	}
+	if job.state == "running" {
+		return errors.New("下载进行中，暂时无法删除记录")
+	}
+	return app.forgetDownload(job)
+}
+
 func (app *App) cancelDownload(id string) map[string]any {
 	app.downloadMu.Lock()
 	defer app.downloadMu.Unlock()
@@ -243,12 +299,13 @@ func (app *App) cancelDownload(id string) map[string]any {
 		if job.state == "running" {
 			job.discardOnStop = true
 			job.cancel()
-		} else if job.state == "error" || job.state == "paused" {
+		} else if job.state == "error" || job.state == "paused" || job.state == "canceled" {
 			if err := job.discard(); err != nil {
 				return map[string]any{"error": "无法删除未完成的下载文件"}
 			}
-			job.state = "canceled"
-			app.removeDownloadRecord(job)
+			if err := app.forgetDownload(job); err != nil {
+				return map[string]any{"error": err.Error()}
+			}
 		}
 	}
 	return map[string]any{"ok": true}
@@ -273,12 +330,15 @@ func (app *App) setDownloadProgress(job *downloadJob, done, total int64) {
 	app.downloadMu.Unlock()
 }
 
-func (app *App) runDownload(ctx context.Context, job *downloadJob, cancel context.CancelFunc, resuming bool) {
+func (app *App) runDownload(ctx context.Context, job *downloadJob, cancel context.CancelFunc) {
 	defer cancel()
 	err := app.saveMedia(ctx, job)
 	var status *downloadHTTPError
-	if resuming && ctx.Err() == nil && job.origin.usable() &&
+	if ctx.Err() == nil && job.origin.usable() &&
 		errors.As(err, &status) && status.mayBeExpired() {
+		app.downloadMu.Lock()
+		job.retrying = true
+		app.downloadMu.Unlock()
 		if refreshed := app.refreshDownloadMedia(ctx, job); refreshed == nil {
 			err = app.saveMedia(ctx, job)
 		} else {
@@ -334,7 +394,29 @@ func (app *App) refreshDownloadMedia(ctx context.Context, job *downloadJob) erro
 	}
 	app.downloadMu.Lock()
 	defer app.downloadMu.Unlock()
-	return job.setDownloadMedia(route, savedDownloadMedia(route, entry))
+	job.setDownloadMedia(route, savedDownloadMedia(route, entry))
+	return nil
+}
+
+func (app *App) retainDownloadSource(job *downloadJob) func() {
+	if app.Sources == nil || !job.origin.usable() {
+		return nil
+	}
+	address, err := url.Parse(job.upstream.URL)
+	if err != nil || !isLoopbackHost(address.Hostname()) {
+		return nil
+	}
+	cfg, err := app.config()
+	if err != nil {
+		return nil
+	}
+	if owner := findSource(cfg, job.origin.Source); owner != nil {
+		// A source can serve media from its own loopback server. Keep its
+		// runtime alive while the transfer is using that address.
+		_, release, _ := app.Sources.CheckoutKey(source.Key(owner))
+		return release
+	}
+	return nil
 }
 
 func isInvalidMedia(head []byte) bool {
@@ -602,17 +684,17 @@ func (app *App) saveHLS(ctx context.Context, job *downloadJob) error {
 		checkpoint.stagingDir = directory
 		checkpoint.stagedSegments = make(map[int]string)
 	}
-	var keys [downloadWorkers]hlsKeyCache
+	keys := make([]hlsKeyCache, job.workers)
 	for checkpoint.nextSegment < len(checkpoint.playlist) {
 		start := checkpoint.nextSegment
-		count := min(downloadWorkers, len(checkpoint.playlist)-start)
+		count := min(job.workers, len(checkpoint.playlist)-start)
 		paths := make([]string, count)
 		results := downloadBatch(count, func(i int) error {
 			index := start + i
 			if checkpoint.stagedSegments[index] != "" {
 				return nil
 			}
-			path, err := app.stageHLSSegment(ctx, job, checkpoint.playlist[index], &keys[index%downloadWorkers])
+			path, err := app.stageHLSSegment(ctx, job, checkpoint.playlist[index], &keys[index%job.workers])
 			if err == nil {
 				paths[i] = path
 				app.downloadMu.Lock()

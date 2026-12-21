@@ -68,6 +68,50 @@ def retry_source_read(action, *args):
             time.sleep(delay)
 
 
+def configure_wogg_catalog(module, spider):
+    site = getattr(spider, 'site', None)
+    if (getattr(module, 'maccms_category_html', None) is None
+            or not isinstance(site, dict) or site.get('type') != 'wogg'
+            or site.get('id') != '玩偶' or not site.get('site')):
+        return
+
+    def try_mirrors(fetch):
+        def query(*args):
+            preferred = site['url']
+            url_ok = site.get('_url_ok', False)
+            received_page = False
+
+            def record_response(response, **_kwargs):
+                nonlocal received_page
+                if 200 <= response.status_code < 300 and response.content:
+                    received_page = True
+
+            hooks = site['session'].hooks['response']
+            hooks.append(record_response)
+            # The source only probes the mirrors once, with HEAD on the
+            # homepage. Use the actual catalog request to choose a mirror.
+            site['_url_ok'] = True
+            try:
+                for url in dict.fromkeys((preferred, *site['site'])):
+                    site['url'] = url
+                    received_page = False
+                    result = fetch(*args)
+                    if result.get('list') or received_page:
+                        preferred = url
+                        url_ok = True
+                        return result
+                return {**result, 'msg': '玩偶站源的线路均未能加载列表，请稍后重试'}
+            finally:
+                hooks.remove(record_response)
+                site['url'] = preferred
+                site['_url_ok'] = url_ok
+
+        return query
+
+    spider.categoryContent = try_mirrors(spider.categoryContent)
+    spider.searchContent = try_mirrors(spider.searchContent)
+
+
 def load(path, ext):
     spec = importlib.util.spec_from_file_location('tvbox_' + secrets.token_hex(6), path)
     module = importlib.util.module_from_spec(spec)
@@ -83,6 +127,7 @@ def load(path, ext):
         module.PLAYLIST_WINDOW = min(module.PLAYLIST_WINDOW, 3)
         module.SWR_TTL = min(module.SWR_TTL, 5)
     spider.init(ext)
+    configure_wogg_catalog(module, spider)
     return spider
 
 

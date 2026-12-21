@@ -185,13 +185,12 @@ func (app *App) proxy(writer http.ResponseWriter, request *http.Request, key str
 		}
 	}
 	writer.WriteHeader(response.StatusCode())
+	flusher, _ := writer.(http.Flusher)
 	if _, err := writer.Write(first); err != nil {
 		return
 	}
-	if len(first) > 0 && response.Header().Get("Content-Length") != strconv.Itoa(len(first)) {
-		if flusher, ok := writer.(http.Flusher); ok {
-			flusher.Flush()
-		}
+	if flusher != nil && len(first) > 0 && response.Header().Get("Content-Length") != strconv.Itoa(len(first)) {
+		flusher.Flush()
 	}
 	buffer := make([]byte, 64*1024)
 	for {
@@ -199,6 +198,10 @@ func (app *App) proxy(writer http.ResponseWriter, request *http.Request, key str
 		if count > 0 {
 			if _, writeErr := writer.Write(buffer[:count]); writeErr != nil {
 				return
+			}
+			// Deliver short reads before waiting for more upstream data.
+			if flusher != nil && count < len(buffer) {
+				flusher.Flush()
 			}
 		}
 		if err != nil {

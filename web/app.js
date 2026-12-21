@@ -25,7 +25,7 @@ let listController = null, detailController = null, prefetchController = null;
 function cancelPrefetch() { prefetchController?.abort(); prefetchController = null; }
 let hlsEngine = '', msePreference = 0, browserDecodeTried = false;
 const browserVideo = $('video');
-let video = browserVideo, nativeController = null, nativeAvailable = null, nativeFullscreen = false;
+let video = browserVideo, nativeController = null, nativeAvailable = null;
 let desktopPlayback=null, directStartupTimer=null;
 function desktopPlaybackEnabled(){return !mobileViewer && Boolean(window.desktopApp?.player);}
 const desktopShell=new URLSearchParams(location.search).get('shell')==='desktop';
@@ -44,14 +44,25 @@ async function prepareNativePlayer(){
   $('mode').options[0].textContent='内置播放器';
   $('mode').options[1].textContent='兼容播放';
   if(!nativeController)nativeController=new window.NativeVideoController({bridge:window.desktopApp.player,element:browserVideo,
-    controls:$('nativeControls'),viewport:$('videoViewport'),status,onError:(message,epoch)=>playbackFailed(epoch,message),
-    onFullscreen:value=>{nativeFullscreen=value;document.body.classList.toggle('native-fullscreen',value);},
+    controls:desktopControls,viewport:$('videoViewport'),status,onError:(message,epoch)=>playbackFailed(epoch,message),
+    onFullscreen:syncDesktopFullscreen,
     fullscreen:value=>window.desktopApp.player.fullscreen(value)});
   return true;
 }
 const videoViewport = $('videoViewport');
+const desktopControls = new DesktopPlaybackControls($('nativeControls'),videoViewport);
+function showBrowserControls(){
+  browserVideo.controls=desktopControls.media!==browserVideo && !nativeController?.active;
+}
+for(const event of ['loadedmetadata','durationchange','timeupdate','seeking','seeked','play','pause','ended','volumechange']){
+  browserVideo.addEventListener(event,()=>{
+    if(desktopControls.media!==browserVideo)return;
+    desktopControls.render();
+    if(event==='play' || event==='pause' || event==='ended')desktopControls.reveal();
+  });
+}
 const seekPreview = new VideoSeekPreview(browserVideo,$('seekFrame'),active=>{
-  if(!active && browserVideo.readyState>=2)browserVideo.controls=true;
+  if(!active && browserVideo.readyState>=2)showBrowserControls();
   setBuffering(active,'seek');
 });
 const fullscreenButton = $('browserFullscreen');
@@ -96,12 +107,18 @@ function browserFullscreenActive(){
 function syncBrowserFullscreen(){
   fullscreenButton.textContent=browserFullscreenActive()?'⛶ 退出全屏':'⛶ 全屏';
 }
+function syncDesktopFullscreen(active){
+  desktopFullscreen=Boolean(active);
+  const shared=Boolean(desktopControls.media);
+  document.body.classList.toggle('native-fullscreen',shared && desktopFullscreen);
+  videoViewport.classList.toggle('desktop-video-fullscreen',!shared && desktopFullscreen);
+  document.body.classList.toggle('desktop-video-fullscreen-active',!shared && desktopFullscreen);
+  if(shared)desktopControls.setFullscreen(desktopFullscreen);
+}
 async function changeBrowserFullscreen(active){
   if(window.desktopApp?.setFullscreen){
     const state=await window.desktopApp.setFullscreen(active);
-    desktopFullscreen=state.fullscreen;
-    videoViewport.classList.toggle('desktop-video-fullscreen',desktopFullscreen);
-    document.body.classList.toggle('desktop-video-fullscreen-active',desktopFullscreen);
+    syncDesktopFullscreen(state.fullscreen);
   }else if(active){
     if(document.fullscreenEnabled && videoViewport.requestFullscreen)await videoViewport.requestFullscreen();
     else if(browserVideo.webkitEnterFullscreen)browserVideo.webkitEnterFullscreen();
@@ -144,7 +161,7 @@ window.addEventListener('keydown',event=>{
       return;
     }
   }
-  if(event.key==='Escape' && desktopFullscreen){
+  if(event.key==='Escape' && desktopFullscreen && !nativeController?.active){
     event.preventDefault();
     toggleBrowserFullscreen(false);
   }
@@ -1123,8 +1140,8 @@ async function stop({preserveRoute=false,preserveFullscreen=false}={}) {
   if(cancelMediaInit){const cancel=cancelMediaInit;cancelMediaInit=null;cancel();}
   if(dash){dash.reset();dash=null;}
   const nativeStopped=nativeController?.active?nativeController.stop():Promise.resolve();video=browserVideo;
-  let fullscreenStopped=preserveFullscreen?Promise.resolve():toggleBrowserFullscreen(false);
-  if(nativeFullscreen && !preserveFullscreen){nativeFullscreen=false;document.body.classList.remove('native-fullscreen');fullscreenStopped=window.desktopApp.player.fullscreen(false);}
+  if(desktopControls.media===browserVideo)desktopControls.hide();
+  const fullscreenStopped=preserveFullscreen?Promise.resolve():toggleBrowserFullscreen(false);
   browserVideo.pause();browserVideo.removeAttribute('src');browserVideo.load();setBuffering(false);
   const old=job;job='';
   await Promise.all([nativeStopped,fullscreenStopped,saved,old?api('/api/stop',{job:old}).catch(()=>{}):Promise.resolve()]);
@@ -1161,7 +1178,7 @@ async function startMode(record=playbackRecord,resumeAt=pendingResume ?? (video.
   if(currentRoute(routeAttempt))routeAttempt.resume=resumeAt;
   const selection=episodeRequest;
   // Internal retries must not kick the viewer out of fullscreen.
-  const epoch=await stop({preserveRoute:true,preserveFullscreen:Boolean(routeAttempt) || nativeFullscreen || desktopFullscreen});
+  const epoch=await stop({preserveRoute:true,preserveFullscreen:Boolean(routeAttempt) || desktopFullscreen});
   if(epoch!==playingEpoch || selection!==episodeRequest)return;
   if(desktopPlaybackEnabled()){
     const engine=!fallback || fallback==='native'?'native':'browser';
@@ -1186,7 +1203,9 @@ async function startMode(record=playbackRecord,resumeAt=pendingResume ?? (video.
     const local=record?.kind==='local';
     if(!local)pendingResume=null;
     video=nativeController.media;
+    nativeController.fullscreenActive=desktopFullscreen;
     const loading=nativeController.load(original,local?0:resumeAt,epoch);
+    syncDesktopFullscreen(desktopFullscreen);
     setBuffering(true,'startup');
     await loading;
     return;
@@ -1270,12 +1289,19 @@ async function recoverCodec(epoch,details){
 }
 async function attach(url,isHls,epoch=playingEpoch){
   pictureSeen=false;
+  if(desktopPlayback?.engine==='browser' && appPlatform==='darwin'){
+    browserVideo.controls=false;
+    desktopControls.show(browserVideo,{
+      play:()=>tryVideoPlay(epoch),fullscreen:()=>toggleBrowserFullscreen(),expanded:desktopFullscreen
+    });
+    syncDesktopFullscreen(desktopFullscreen);
+  }
   seekPreview.start();
   if(video.requestVideoFrameCallback)pictureFrame=video.requestVideoFrameCallback(()=>{
     if(epoch!==playingEpoch)return;
     pictureSeen=true;
     if(!seekPreview.pending){
-      browserVideo.controls=true;
+      showBrowserControls();
       if(browserVideo.readyState>=2)setBuffering(false);
     }
     if(desktopPlayback?.engine==='browser')clearPlaybackStartup(epoch);
@@ -1474,7 +1500,7 @@ for(const event of ['playing','timeupdate','seeked','pause','ended','error']){
       setBuffering(false);
     }else if(!seekPreview.pending && !browserVideo.seeking &&
       (browserVideo.readyState>=2 || (event==='pause' && videoViewport.dataset.loading!=='startup'))){
-      if(browserVideo.readyState>=2)browserVideo.controls=true;
+      if(browserVideo.readyState>=2)showBrowserControls();
       setBuffering(false);
     }
   });
@@ -1486,6 +1512,10 @@ const startingDownloads=new Set();
 function downloadProgress(item){
   if(item.total>0)return Math.min(99,Math.floor(item.done/item.total*100))+'%';
   return (item.done/1048576).toFixed(1)+' MB';
+}
+function runningDownloadText(item){
+  if(item.verify_total>0)return '正在校验 '+Math.floor(item.verified/item.verify_total*100)+'%';
+  return (item.retrying?'正在重连 ':'正在下载 ')+downloadProgress(item);
 }
 function renderDownload(){
   const button=$('downloadVideo'),info=$('downloadInfo');
@@ -1500,7 +1530,7 @@ function renderDownload(){
   const label=button.querySelector('span');
   label.textContent=button.disabled?'正在创建…':'下载本集';
   if(!item || button.disabled)return;
-  if(item.state==='running')label.textContent=(item.retrying?'正在重连 ':'下载中 ')+downloadProgress(item);
+  if(item.state==='running')label.textContent=runningDownloadText(item);
   if(item.state==='done')label.textContent='已下载';
   if(item.state==='paused' || item.state==='error' || item.state==='canceled')label.textContent=item.resumable?'继续下载':'重新下载';
   if(item.state==='error' || item.state==='done' || item.state==='paused'){
@@ -1527,17 +1557,21 @@ function renderJobs(){
       progress.setAttribute('aria-label',item.title+' 下载进度');
       detail.append(el('strong',item.title),el('small'),progress);
       const actions=el('div',undefined,'download-actions');
-      actions.append(el('button'),el('button','放弃'));
+      actions.append(el('button'),el('button','放弃'),el('button','删除记录'));
       row.append(detail,actions);
       list.insertBefore(row,list.children[i]||null);
     }
-    const progress=row.querySelector('progress'),[action,discard]=row.querySelectorAll('button');
+    const progress=row.querySelector('progress'),[action,discard,remove]=row.querySelectorAll('button');
     const running=item.state==='running',done=item.state==='done';
     progress.hidden=!running && !item.resumable;
-    if(item.total>0){progress.max=item.total;progress.value=item.done;}else progress.removeAttribute('value');
+    const verifying=running && item.verify_total>0;
+    progress.setAttribute('aria-label',item.title+(verifying?' 校验进度':' 下载进度'));
+    if(verifying){progress.max=item.verify_total;progress.value=item.verified;}
+    else if(item.total>0){progress.max=item.total;progress.value=item.done;}
+    else progress.removeAttribute('value');
     const units=item.segments?' · '+item.done+' / '+item.total+' 个分片':'';
     const saved=item.resumable && item.done?' · 已保留 '+downloadProgress(item)+units:'';
-    row.querySelector('small').textContent=running?(item.retrying?'正在重连 ':'正在下载 ')+downloadProgress(item)+units:
+    row.querySelector('small').textContent=running?runningDownloadText(item)+units+(verifying?' · 已下载 '+downloadProgress(item):''):
       done?'已保存 · '+item.path:item.state==='paused'?(item.message || '已暂停')+saved:
       item.state==='error'?item.message+saved:'已取消';
     row.classList.toggle('error',item.state==='error');
@@ -1546,19 +1580,44 @@ function renderJobs(){
     action.onclick=async()=>{
       if(done)return $('openFolder').click();
       if(!running)return startDownload(item.media,item.title,{id:item.id});
-      try{await api('/api/download/cancel',{id:item.id});refreshDownloads();}
-      catch(e){$('downloadNotice').textContent=e.message;}
+      await updateDownload(item.id,'cancel');
     };
     discard.hidden=!item.resumable;
-    discard.disabled=action.disabled;
-    discard.onclick=async()=>{
-      if(!confirm('放弃这次下载并删除已下载的部分？'))return;
-      try{await api('/api/download/cancel',{id:item.id});refreshDownloads();}
-      catch(e){$('downloadNotice').textContent=e.message;}
-    };
+    remove.hidden=running;
+    discard.disabled=remove.disabled=action.disabled;
+    discard.onclick=()=>confirmDownloadRemoval(item,'cancel');
+    remove.onclick=()=>confirmDownloadRemoval(item,'delete');
   });
   while(list.children.length>downloads.length)list.lastElementChild.remove();
 }
+function confirmDownloadRemoval(item,action){
+  const dialog=$('discardDownloadDialog'), discard=action==='cancel';
+  $('discardDownloadTitle').textContent=discard?'放弃下载？':'删除下载记录？';
+  const message=discard?'将同时删除已下载的部分。':
+    item.resumable?'已下载的部分会保留在磁盘上，删除记录后无法继续此任务。':
+    item.state==='done'?'已保存的视频会保留在磁盘上。':'';
+  $('discardDownloadText').textContent='将删除「'+item.title+'」的下载记录。'+message;
+  const confirmButton=$('confirmDiscardDownload');
+  confirmButton.textContent=discard?'确认放弃':'确认删除';
+  confirmButton.onclick=()=>{
+    dialog.close();
+    const current=downloads.find(task=>task.id===item.id);
+    if(current && current.state===item.state)updateDownload(item.id,action);
+  };
+  dialog.showModal();
+}
+async function updateDownload(id,action){
+  if(startingDownloads.has(id))return;
+  $('downloadNotice').textContent='';
+  startingDownloads.add(id);
+  renderJobs();
+  try{
+    await api('/api/download/'+action,{id});
+    await refreshDownloads();
+  }catch(error){$('downloadNotice').textContent=error.message;}
+  finally{startingDownloads.delete(id);renderJobs();}
+}
+$('keepDownload').onclick=()=>$('discardDownloadDialog').close();
 async function refreshDownloads(){
   clearTimeout(downloadTimer);
   const seq=++downloadSeq;
@@ -1567,17 +1626,18 @@ async function refreshDownloads(){
     if(seq!==downloadSeq)return;
     downloads=result.items;
     $('downloadPath').textContent=result.directory;
-    $('downloadNotice').textContent='';
     renderDownload();renderJobs();
   }catch(e){
     if(seq!==downloadSeq)return;
     $('downloadNotice').textContent=e.message;
   }
   if(downloads.some(task=>task.state==='running'))downloadTimer=setTimeout(refreshDownloads,1000);
+  else if($('downloadsDialog').open && downloads.length)downloadTimer=setTimeout(refreshDownloads,2500);
 }
 async function startDownload(media,title,{id,record}={}){
   const key=id || media;
   if(startingDownloads.has(key))return;
+  $('downloadNotice').textContent='';
   startingDownloads.add(key);renderDownload();renderJobs();
   try{
     const episode=record?.kind==='source'?{source:record.source,line:record.flag,episode:record.episode_id}:{};
@@ -1598,7 +1658,15 @@ $('downloadVideo').onclick=()=>{
   if(task?.resumable)return startDownload(original,task.title,{id:task.id});
   startDownload(original,[playbackRecord.title,playbackRecord.episode_name].filter(Boolean).join(' '),{record:playbackRecord});
 };
-$('playerDownloads').onclick=$('downloadsOpen').onclick=()=>{$('downloadsDialog').showModal();renderJobs();refreshDownloads();};
+$('playerDownloads').onclick=$('downloadsOpen').onclick=()=>{
+  $('downloadNotice').textContent='';
+  $('downloadList').replaceChildren();
+  $('downloadsDialog').showModal();
+  refreshDownloads();
+};
+window.addEventListener('focus',()=>{
+  if(!mobileViewer && downloads.length)refreshDownloads();
+});
 $('closeDownloads').onclick=()=>$('downloadsDialog').close();
 $('openFolder').onclick=async()=>{
   try{await api('/api/download/folder',{});}catch(e){$('downloadNotice').textContent=e.message;}
@@ -1762,7 +1830,7 @@ async function loadPairingCards(generation){
     copy.onclick=async()=>{try{await navigator.clipboard.writeText(link.url);$('networkNotice').textContent='免密链接已复制，请在 5 分钟内使用。';}catch{$('networkNotice').textContent='复制失败，请用手机扫描二维码。';}};
     info.append(label,el('p','手机与电脑连接同一 Wi-Fi，扫码后用浏览器打开。'),address,copy);card.append(image,info);return card;
   });
-  if(!cards.length)cards.push(el('p','未找到局域网地址，请连接 Wi-Fi 后重新打开高级设置。'));
+  if(!cards.length)cards.push(el('p','未找到局域网地址，请连接 Wi-Fi 后重新打开系统设置。'));
   const controls=el('div',undefined,'pairing-controls'),expiry=el('span'),refresh=el('button','刷新二维码');refresh.type='button';
   refresh.onclick=async()=>{refresh.disabled=true;try{await loadPairingCards(generation);}catch(error){$('networkNotice').textContent=error.message;refresh.disabled=false;}};
   controls.append(expiry,refresh);$('networkAddresses').replaceChildren(...cards,controls);
@@ -1814,9 +1882,33 @@ async function runUpdate(action){
 }
 $('checkUpdate').onclick=()=>runUpdate('check');
 $('installUpdate').onclick=()=>runUpdate('install');
+async function loadDownloadSettings(){
+  const input=$('downloadWorkers'), button=$('saveDownloadSettings'), notice=$('downloadSettingsNotice');
+  input.disabled=button.disabled=true;
+  notice.textContent='正在读取下载设置…';
+  try{
+    const settings=await api('/api/download/settings',{});
+    input.value=settings.workers;
+    input.max=settings.max_workers;
+    notice.textContent='';
+    input.disabled=button.disabled=false;
+  }catch(error){notice.textContent=error.message;}
+}
+$('downloadSettingsForm').onsubmit=async event=>{
+  event.preventDefault();
+  const input=$('downloadWorkers'), button=$('saveDownloadSettings'), notice=$('downloadSettingsNotice');
+  input.disabled=button.disabled=true;
+  try{
+    const settings=await api('/api/download/settings/save',{workers:Number(input.value)});
+    input.value=settings.workers;
+    notice.textContent='下载设置已保存。';
+  }catch(error){notice.textContent=error.message;}
+  finally{input.disabled=button.disabled=false;}
+};
 $('advanced').onclick=async()=>{
   $('advancedDialog').showModal();$('networkNotice').textContent='正在读取设置…';
   loadUpdateStatus();
+  loadDownloadSettings();
   try{await renderNetworkSettings(await api('/api/network',{}));}catch(error){$('networkNotice').textContent=error.message;}
 };
 $('advancedDialog').addEventListener('close',()=>{++networkRender;clearPairingTimer();clearTimeout(updateTimer);$('networkAddresses').replaceChildren();});

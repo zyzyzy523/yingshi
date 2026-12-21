@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,11 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-)
-
-const (
-	downloadWorkers         = 4
-	downloadConnectionLimit = 12
 )
 
 type downloadCheckpoint struct {
@@ -32,6 +28,7 @@ type downloadCheckpoint struct {
 	stagedSegments map[int]string
 	ranges         []downloadRange
 	singleStream   bool
+	verifyPrefix   bool
 	complete       bool
 }
 
@@ -83,7 +80,7 @@ func (app *App) openPartial(job *downloadJob) (*os.File, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("未完成的下载文件已被修改，请取消后重新下载")
 	}
-	file, err := os.OpenFile(checkpoint.path, os.O_WRONLY, 0)
+	file, err := os.OpenFile(checkpoint.path, os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -220,6 +217,9 @@ func downloadBatch(count int, transfer func(int) error) []error {
 
 // Use the local media routes to preserve source headers and proxy handling.
 func (app *App) saveMedia(ctx context.Context, job *downloadJob) error {
+	if release := app.retainDownloadSource(job); release != nil {
+		defer release()
+	}
 	checkpoint := &job.checkpoint
 	address := fmt.Sprintf("http://127.0.0.1:%d%s", app.Registry.Port(), job.media)
 	for !checkpoint.complete {
@@ -256,11 +256,48 @@ func (app *App) saveMedia(ctx context.Context, job *downloadJob) error {
 	return app.finishDownload(ctx, job, checkpoint.path)
 }
 
+var errDownloadPrefixChanged = errors.New("新播放地址的视频与已保存的数据不一致，请重新播放原清晰度后重试")
+
+func (app *App) verifyDownloadPrefix(job *downloadJob, file *os.File, body io.Reader, size int64) error {
+	// Verification reads existing bytes again. Track it independently so
+	// the saved download position stays accurate even on failed attempts.
+	app.downloadMu.Lock()
+	job.retrying = false
+	job.verified, job.verifyTotal = 0, size
+	app.downloadMu.Unlock()
+	defer func() {
+		app.downloadMu.Lock()
+		job.verified, job.verifyTotal = 0, 0
+		app.downloadMu.Unlock()
+	}()
+	const block = 64 << 10
+	saved, remote := make([]byte, block), make([]byte, block)
+	prefix := io.NewSectionReader(file, 0, size)
+	for remaining := size; remaining > 0; {
+		n := min(remaining, block)
+		if _, err := io.ReadFull(prefix, saved[:n]); err != nil {
+			return fmt.Errorf("无法读取已保存的数据：%w", err)
+		}
+		if _, err := io.ReadFull(body, remote[:n]); err != nil {
+			return transientDownloadError{fmt.Errorf("核对已保存的数据时连接中断：%w", err)}
+		}
+		if !bytes.Equal(saved[:n], remote[:n]) {
+			return errDownloadPrefixChanged
+		}
+		remaining -= n
+		app.downloadMu.Lock()
+		job.verified = size - remaining
+		app.downloadMu.Unlock()
+	}
+	return nil
+}
+
 func (app *App) fetchDownload(ctx context.Context, job *downloadJob, address string) error {
 	checkpoint := &job.checkpoint
 	offset := checkpoint.size
+	verifyPrefix := checkpoint.verifyPrefix && offset > 0
 	byteRange, validator := "", ""
-	if offset > 0 {
+	if offset > 0 && !verifyPrefix {
 		byteRange = fmt.Sprintf("bytes=%d-", offset)
 		validator = downloadValidator(checkpoint.etag, checkpoint.modified)
 	}
@@ -273,7 +310,7 @@ func (app *App) fetchDownload(ctx context.Context, job *downloadJob, address str
 	etag, modified := response.Header.Get("ETag"), response.Header.Get("Last-Modified")
 	length, total := response.ContentLength, response.ContentLength
 	switch {
-	case response.StatusCode == http.StatusPartialContent && offset > 0:
+	case response.StatusCode == http.StatusPartialContent && byteRange != "":
 		r := parseContentRange(response.Header.Get("Content-Range"))
 		if r == nil || int64(r[0]) != offset || r[1] < r[0] || r[1] >= r[2] ||
 			(length >= 0 && length != int64(r[1]-r[0]+1)) {
@@ -304,8 +341,20 @@ func (app *App) fetchDownload(ctx context.Context, job *downloadJob, address str
 			app.setDownloadProgress(job, 0, total)
 			return nil
 		}
-		// A full response to Range replaces the old prefix.
-		offset = 0
+		if verifyPrefix {
+			if total >= 0 && (total < offset || checkpoint.total > 0 && total != checkpoint.total) {
+				return errDownloadPrefixChanged
+			}
+			if total < 0 && checkpoint.total > 0 {
+				total = checkpoint.total
+			}
+			if total >= 0 {
+				length = total - offset
+			}
+		} else {
+			// A full response to Range replaces the old prefix.
+			offset = 0
+		}
 	default:
 		return downloadStatusError("下载请求失败", response.StatusCode)
 	}
@@ -317,6 +366,14 @@ func (app *App) fetchDownload(ctx context.Context, job *downloadJob, address str
 		return err
 	}
 	defer file.Close()
+	if verifyPrefix {
+		// Read the prefix and the remainder from a single response so both
+		// come from the same representation, even without HTTP validators.
+		if err := app.verifyDownloadPrefix(job, file, reader, offset); err != nil {
+			return err
+		}
+		checkpoint.verifyPrefix = false
+	}
 	if offset == 0 && checkpoint.size > 0 {
 		if err := file.Truncate(0); err != nil {
 			return err
@@ -326,10 +383,10 @@ func (app *App) fetchDownload(ctx context.Context, job *downloadJob, address str
 			return err
 		}
 	}
-	if offset == 0 || etag != "" {
+	if offset == 0 || verifyPrefix || etag != "" {
 		checkpoint.etag = etag
 	}
-	if offset == 0 || modified != "" {
+	if offset == 0 || verifyPrefix || modified != "" {
 		checkpoint.modified = modified
 	}
 	checkpoint.total = total
@@ -338,7 +395,7 @@ func (app *App) fetchDownload(ctx context.Context, job *downloadJob, address str
 	job.done, job.total = offset, total
 	app.downloadMu.Unlock()
 	var body io.Reader = reader
-	if response.StatusCode == http.StatusPartialContent {
+	if response.StatusCode == http.StatusPartialContent || verifyPrefix && length >= 0 {
 		body = io.LimitReader(reader, length+1)
 	}
 	saved := &downloadWriter{file: file, progress: func(written int64) {
@@ -356,7 +413,7 @@ func (app *App) fetchDownload(ctx context.Context, job *downloadJob, address str
 	if saved.err != nil {
 		return saved.err
 	}
-	if n == 0 || (length >= 0 && n != length) || copyErr != nil {
+	if (n == 0 && !verifyPrefix) || (length >= 0 && n != length) || copyErr != nil {
 		if copyErr == nil {
 			copyErr = io.ErrUnexpectedEOF
 		}

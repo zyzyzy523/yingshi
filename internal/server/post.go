@@ -100,6 +100,13 @@ func (app *App) dispatchPost(ctx context.Context, route string, body map[string]
 	case "/api/network/pair":
 		result, err := app.LAN.CreatePairing()
 		return result, false, err
+	case "/api/download/settings":
+		return app.downloadSettings(), false, nil
+	case "/api/download/settings/save":
+		if err := app.saveDownloadSettings(body["workers"]); err != nil {
+			return nil, false, err
+		}
+		return app.downloadSettings(), false, nil
 	case "/api/history":
 		if text(body["kind"]) == "local" && (session != nil || !app.desktopMode()) {
 			return nil, false, errors.New("本地文件仅在桌面端播放")
@@ -137,6 +144,8 @@ func (app *App) dispatchPost(ctx context.Context, route string, body map[string]
 		return map[string]any{"ok": true}, false, app.openDownloadDirectory()
 	case "/api/download/cancel":
 		return app.cancelDownload(text(body["id"])), false, nil
+	case "/api/download/delete":
+		return map[string]any{"ok": true}, false, app.deleteDownloadRecord(text(body["id"]))
 	case "/api/favorites":
 		result, err := history.SaveFavorite(body)
 		return result, false, err

@@ -117,6 +117,9 @@ func SubscriptionPath() string { return filepath.Join(DataRoot, "source_subscrip
 // NetworkPath is the LAN viewer settings file.
 func NetworkPath() string { return filepath.Join(DataRoot, "network_settings.json") }
 
+// DownloadSettingsPath is the desktop download settings file.
+func DownloadSettingsPath() string { return filepath.Join(DataRoot, "download_settings.json") }
+
 // WorkDir is the runtime cache directory.
 func WorkDir() string { return filepath.Join(DataRoot, ".runtime") }
 

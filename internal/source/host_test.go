@@ -127,6 +127,77 @@ func TestPythonHostProtocol(t *testing.T) {
 	}
 }
 
+func TestWoggCatalogMirrorFallback(t *testing.T) {
+	if pythonExecutable() == "" {
+		t.Skip("python runtime not available")
+	}
+	old := apppaths.DataRoot
+	apppaths.DataRoot = t.TempDir()
+	defer func() { apppaths.DataRoot = old }()
+	path := filepath.Join(apppaths.DataRoot, "wogg.py")
+	if err := os.WriteFile(path, []byte(`
+from types import SimpleNamespace
+
+def maccms_category_html():
+    pass
+
+class Spider:
+    def init(self, ext):
+        self.session = SimpleNamespace(hooks={'response': []})
+        self.site = {'id': '玩偶', 'type': 'wogg', 'site': ['first', 'second'],
+                     'url': 'first', 'session': self.session}
+        self.attempts = []
+
+    def read(self, key):
+        url = self.site['url']
+        self.attempts.append(url)
+        if not self.site.get('_url_ok'):
+            return {'list': []}
+        status = 200 if url == 'second' and key != 'blocked' else 403
+        response = SimpleNamespace(status_code=status, content=b'html')
+        for hook in self.session.hooks['response']:
+            hook(response)
+        videos = [{'vod_id': key}] if status == 200 and key != 'empty' else []
+        return {'list': videos, 'attempts': self.attempts}
+
+    def categoryContent(self, tid, *_):
+        return self.read(tid)
+
+    def searchContent(self, keyword, *_):
+        return self.read(keyword)
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := newManager()
+	defer func() { manager.Close(manager.Clear()) }()
+	cfg := map[string]any{"type": "python", "path": path, "key": "wogg"}
+	for _, test := range []struct {
+		action, key, attempts string
+		items                 int
+		failed                bool
+	}{
+		{"category", "1", "first,second", 1, false},
+		{"category", "2", "first,second,second", 1, false},
+		{"search", "empty", "first,second,second,second", 0, false},
+		{"category", "blocked", "first,second,second,second,second,first", 0, true},
+		{"category", "2", "first,second,second,second,second,first,second", 1, false},
+	} {
+		data, err := Query(manager, cfg, test.action, map[string]any{"tid": test.key, "keyword": test.key})
+		if err != nil {
+			t.Fatalf("%s %s: %v", test.action, test.key, err)
+		}
+		result := data.(map[string]any)
+		var attempts []string
+		for _, url := range result["attempts"].([]any) {
+			attempts = append(attempts, url.(string))
+		}
+		if strings.Join(attempts, ",") != test.attempts || len(result["list"].([]any)) != test.items ||
+			(result["msg"] != nil) != test.failed {
+			t.Fatalf("%s %s: unexpected catalog result %v", test.action, test.key, result)
+		}
+	}
+}
+
 func TestPythonSourceRetriesIncompleteResponses(t *testing.T) {
 	if pythonExecutable() == "" {
 		t.Skip("python runtime not available")

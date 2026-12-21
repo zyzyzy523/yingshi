@@ -14,7 +14,7 @@
     <button id="downloadsOpen" hidden><i data-icon="download"></i>下载管理<b id="downloadBadge" hidden></b></button>
     <div class="nav-spacer"></div>
     <button id="settings"><i data-icon="layers"></i>片源管理</button>
-    <button id="advanced"><i data-icon="settings"></i>高级设置</button>
+    <button id="advanced"><i data-icon="settings"></i>系统设置</button>
     <button id="mobileLogout" hidden>退出登录</button>
   </nav>
 </aside>
@@ -76,6 +76,14 @@
   <p id="downloadNotice" role="status"></p>
   <div id="downloadList"></div>
 </dialog>
+<dialog id="discardDownloadDialog" aria-labelledby="discardDownloadTitle" aria-describedby="discardDownloadText">
+  <h2 id="discardDownloadTitle">放弃下载？</h2>
+  <p id="discardDownloadText"></p>
+  <div class="dialog-actions">
+    <button id="keepDownload" autofocus>取消</button>
+    <button id="confirmDiscardDownload">确认放弃</button>
+  </div>
+</dialog>
 <dialog id="configDialog" class="source-dialog">
   <div class="dialog-heading"><div><span class="dialog-kicker">SOURCE LIBRARY</span><h2>片源管理</h2></div><button id="closeSettings" class="icon-button" aria-label="关闭源管理">×</button></div>
   <nav class="source-tabs" aria-label="片源管理">
@@ -122,7 +130,16 @@
 </dialog>
 <dialog id="favoritesDialog" class="history-dialog" aria-labelledby="favoritesTitle"><div class="dialog-heading"><div><span class="dialog-kicker">MY COLLECTION</span><h2 id="favoritesTitle">我的收藏</h2><p>喜欢的影片，随时回来继续看。</p></div><button id="closeFavorites" class="icon-button" aria-label="关闭收藏">×</button></div><div class="history-toolbar"><span id="favoritesTotal"></span></div><p id="favoritesNotice" class="history-notice" role="status"></p><div id="favoritesList" class="history-list"></div><button id="moreFavorites" class="history-more" hidden>加载更多</button></dialog>
 <dialog id="advancedDialog" class="config-dialog advanced-dialog" aria-labelledby="advancedTitle">
-<div class="dialog-heading"><div><h2 id="advancedTitle">高级设置</h2><p>管理版本更新和手机访问。</p></div><button id="closeAdvanced" class="icon-button" aria-label="关闭高级设置">×</button></div>
+<div class="dialog-heading"><h2 id="advancedTitle">系统设置</h2><button id="closeAdvanced" class="icon-button" aria-label="关闭系统设置">×</button></div>
+<section class="app-update" aria-labelledby="downloadSettingsTitle">
+  <h3 id="downloadSettingsTitle">下载设置</h3>
+  <form id="downloadSettingsForm">
+    <label>每个任务的并发数<input id="downloadWorkers" type="number" min="1" step="1" required disabled></label>
+    <p class="field-help">适用于支持并行的文件和 HLS 分片。保存后，新开始或继续的任务使用此设置。</p>
+    <p id="downloadSettingsNotice" class="settings-notice" role="status"></p>
+    <div class="editor-actions"><button id="saveDownloadSettings" class="primary-button" type="submit" disabled>保存下载设置</button></div>
+  </form>
+</section>
 <section class="app-update" aria-labelledby="updateTitle"><h3 id="updateTitle">版本更新</h3><p id="appVersion" class="field-help">正在读取版本…</p><p id="updateNotice" class="settings-notice" role="status" aria-live="polite"></p><progress id="updateProgress" max="100" value="0" hidden aria-label="更新下载进度"></progress><p id="updateNotes" class="field-help" hidden></p><p class="field-help">更新将下载并打开本机安装包，然后退出当前应用。Windows 按安装向导完成更新；Mac 将新版拖入 Applications 替换原应用。配置、收藏和观看历史会保留。</p><div class="editor-actions"><button id="checkUpdate" type="button">检查更新</button><button id="installUpdate" class="primary-button" type="button" hidden>更新到最新版</button></div></section>
 <form id="networkForm" class="advanced-form"><label class="skip-toggle"><input id="networkEnabled" type="checkbox">开启手机访问</label><div class="form-row"><label>访问端口<input id="networkPort" type="number" min="1024" max="65535" value="8766" required></label><label>访问密码（可选）<input id="networkPassword" type="password" minlength="8" maxlength="256" autocomplete="new-password" placeholder="不设置可扫码进入"></label></div><p class="field-help">手机和电脑连接同一 Wi-Fi，电脑上的好看视频需保持运行。扫码直接进入，无需密码；手动输入地址时可用密码登录。已设置密码时留空即可保留。修改设置后需重新登录。</p><div id="networkAddresses" class="network-addresses"></div><p id="networkNotice" class="settings-notice" role="status"></p><div class="editor-actions"><button id="saveNetwork" class="primary-button" type="submit">保存设置</button></div></form></dialog>
 <script src="vendor/hls.min.js"></script><script src="vendor/dash.all.min.js"></script><script src="native-bridge.js"></script><script src="native-player.js"></script><script src="seek-preview.js"></script><script src="interface.js"></script><script src="app.js"></script>

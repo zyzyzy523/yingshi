@@ -241,9 +241,19 @@ async function verify(page, address) {
   await page.waitForFunction(selector=>document.querySelector(selector).textContent==='继续下载',action);
   assert.match(await page.locator('#downloadList article:first-child small').textContent(),/HTTP 502.*已保留/);
   assert.ok(await page.locator('#downloadList article:first-child progress').evaluate(progress=>progress.value>0 && !progress.hidden));
+  const failedRow=page.locator('#downloadList article').filter({hasText:'样片 第3集'});
+  await failedRow.getByRole('button',{name:'放弃'}).click();
+  await click('#keepDownload');
+  await failedRow.getByRole('button',{name:'继续下载'}).waitFor();
+  await failedRow.getByRole('button',{name:'放弃'}).click();
+  await click('#confirmDiscardDownload');
+  await failedRow.waitFor({state:'detached'});
+  assert.equal(await page.locator('#downloadList article').count(),2);
+  await click('#closeDownloads');
   blockDownloadSegment=false;
-  await click(action);
-  await page.waitForFunction(()=>document.querySelector('#downloadList article').textContent.includes('已保存'));
+  await click('#downloadVideo');
+  await click('#playerDownloads');
+  await failedRow.getByRole('button',{name:'打开目录'}).waitFor();
   await click('#closeDownloads');
   const saved=name=>fs.readFileSync(file(path.join('Downloads','好看视频',name)));
   const ts=Buffer.concat(fs.readFileSync(file('test.m3u8'),'utf8').split('\n')
@@ -251,6 +261,22 @@ async function verify(page, address) {
   assert.ok(saved('样片 第1集.ts').equals(ts));
   assert.ok(saved('样片 第2集.mp4').equals(fs.readFileSync(file('test.mp4'))));
   assert.ok(saved('样片 第3集.ts').equals(ts));
+  await click('#playerDownloads');
+  await failedRow.waitFor();
+  fs.unlinkSync(file(path.join('Downloads','好看视频','样片 第3集.ts')));
+  await failedRow.waitFor({state:'detached'});
+  assert.equal(await page.locator('#downloadList article').count(),2);
+  const completedRow=page.locator('#downloadList article').filter({hasText:'样片 第2集'});
+  await completedRow.getByRole('button',{name:'删除记录'}).click();
+  assert.match(await page.locator('#discardDownloadText').innerText(),/视频会保留/);
+  await click('#keepDownload');
+  await completedRow.getByRole('button',{name:'删除记录'}).click();
+  await page.getByRole('button',{name:'确认删除'}).click();
+  await completedRow.waitFor({state:'detached'});
+  assert.ok(saved('样片 第2集.mp4').equals(fs.readFileSync(file('test.mp4'))));
+  await page.evaluate(()=>refreshDownloads());
+  assert.equal(await page.locator('#downloadList article').count(),1);
+  await click('#closeDownloads');
   await click('#playbackSettings');
   await click('#closePlaybackSettings');
   await click('#backBrowse');
@@ -323,9 +349,18 @@ async function verifyHEVC(page, address) {
     video.requestVideoFrameCallback(check);
   }));
   assert.deepEqual(resumed,[640,480,'mse',true]);
-  await page.waitForFunction(()=>$('seekFrame').hidden && $('buffering').hidden && video.controls);
-  await page.evaluate(()=>{video.pause();video.currentTime=1;});
+  await page.waitForFunction(()=>$('seekFrame').hidden && $('buffering').hidden && !video.controls && !$('nativeControls').hidden);
+  await page.click('[data-native="pause"]');
+  await page.waitForFunction(()=>video.paused && desktopControls.pause.getAttribute('aria-label')==='播放');
+  await page.evaluate(()=>{
+    const seek=desktopControls.seek;
+    seek.value='1';
+    seek.dispatchEvent(new Event('input'));
+    seek.dispatchEvent(new Event('change'));
+  });
   await page.waitForFunction(()=>video.paused && !video.seeking && $('seekFrame').hidden && Math.abs(video.currentTime-1)<.1);
+  await page.click('[data-native="pause"]');
+  await page.waitForFunction(()=>!video.paused && desktopControls.pause.getAttribute('aria-label')==='暂停');
   console.log('macOS VLC priority and HEVC browser fallback passed');
 }
 
@@ -337,13 +372,13 @@ async function verifyNativeSeek(page,address) {
       subscribe:callback=>{receive=callback;},
       bounds:async()=>{},load:async()=>{},stop:async()=>{},control:async()=>{}
     };
-    nativeController=new NativeVideoController({bridge,element:browserVideo,controls:$('nativeControls'),
+    nativeController=new NativeVideoController({bridge,element:browserVideo,controls:desktopControls,
       viewport:$('videoViewport'),status,fullscreen:async()=>{}});
     $('playerSection').hidden=false;
     video=nativeController.media;
     await nativeController.load('/media/native-fixture',0,playingEpoch);
-    const report=(position,buffering)=>receive({type:'state',session:playingEpoch,position,duration:120,
-      seeking:false,paused:false,buffering,width:640,height:480,frameReady:true});
+    const report=(position,buffering,paused=false)=>receive({type:'state',session:playingEpoch,position,duration:120,
+      seeking:false,paused,buffering,width:640,height:480,frameReady:true});
     const state=()=>[video.seeking,Number($('nativeControls').querySelector('[data-native=seek]').value),
       $('nativeBuffering').hidden,$('buffering').hidden];
     report(10,false);
@@ -353,9 +388,26 @@ async function verifyNativeSeek(page,address) {
     report(70,true);
     const waiting=state();
     report(70,false);
-    return [oldPosition,waiting,state()];
+    const arrived=state();
+    const button=desktopControls.pause;
+    const icon=()=>[button.textContent,button.getAttribute('aria-label'),video.paused];
+    button.click();
+    const paused=icon();
+    report(70,false);
+    const latePlaying=icon();
+    report(70,false,true);
+    button.click();
+    const resumed=icon();
+    report(70,false,true);
+    const latePaused=icon();
+    report(70,false);
+    bridge.control=async()=>{throw Error('control failed');};
+    await nativeController.control('pause',true);
+    return {seek:[oldPosition,waiting,arrived],icons:[paused,latePlaying,resumed,latePaused,icon()]};
   });
-  assert.deepEqual(result,[[true,70,false,true],[true,70,false,true],[false,70,true,true]]);
+  assert.deepEqual(result.seek,[[true,70,false,true],[true,70,false,true],[false,70,true,true]]);
+  const play=['▶','播放',true], pause=['Ⅱ','暂停',false];
+  assert.deepEqual(result.icons,[play,play,pause,pause,pause]);
 }
 
 function launchApp(executable) {
