@@ -1,0 +1,29 @@
+# Dependencies, build output and generated reports
+.venv/
+.runtime/
+build/
+dist/
+audit/
+__pycache__/
+*.py[cod]
+.DS_Store
+*.log
+window-profile/
+
+# Local agent and browser test output
+/.spark-agent/
+/.playwright-mcp/
+/playwright-report/
+/test-results/
+node_modules/
+
+# Personal configuration, executable sources and databases
+web_sources.json
+source_subscription.json
+network_settings.json
+source_py/
+data/
+instance.json
+
+# Local Go toolchain
+.tools/

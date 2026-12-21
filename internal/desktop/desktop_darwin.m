@@ -1,0 +1,329 @@
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+#import <dlfcn.h>
+#import <pthread.h>
+#import <stdlib.h>
+
+@interface YingshiWindowDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate>
+@end
+
+@implementation YingshiWindowDelegate
+- (BOOL)windowShouldClose:(id)sender {
+    [NSApp terminate:nil];
+    return NO;
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
+    // Return from RunDesktopWindow so the Go server can close active
+    // downloads and save their checkpoints before the process exits.
+    [sender stop:nil];
+    [sender postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+        location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
+        context:nil subtype:0 data1:0 data2:0] atStart:NO];
+    return NSTerminateCancel;
+}
+@end
+
+static YingshiWindowDelegate* yingshiDelegate = nil;
+static WKWebView* yingshiWebView = nil;
+static NSView* yingshiVideoView = nil;
+static char videoCrop[64] = "";
+
+// The video surface is a sibling above the web content. Hit testing returns
+// nil so every click still reaches the web UI controls.
+@interface YingshiVideoView : NSView
+@end
+
+@implementation YingshiVideoView
+- (NSView*)hitTest:(NSPoint)point {
+    return nil;
+}
+@end
+
+typedef struct {
+    void* handle;
+    void* instance;
+    void* media;
+    void* mp;
+    void* (*new_fn)(int, const char* const*);
+    void (*release_fn)(void*);
+    void* (*media_new_location)(void*, const char*);
+    void (*media_release)(void*);
+    void* (*mp_new_from_media)(void*);
+    void (*mp_set_nsobject)(void*, void*);
+    int (*mp_play)(void*);
+    void (*mp_pause)(void*);
+    void (*mp_set_pause)(void*, int);
+    void (*mp_stop)(void*);
+    void (*mp_release)(void*);
+    int64_t (*mp_get_time)(void*);
+    int64_t (*mp_get_length)(void*);
+    void (*mp_set_time)(void*, int64_t);
+    int (*mp_is_playing)(void*);
+    int (*mp_set_volume)(void*, int);
+    float (*mp_set_rate)(void*, float);
+    void* (*mp_event_manager)(void*);
+    int (*event_attach)(void*, int, void (*)(const void*, void*), void*);
+    void (*set_crop)(void*, const char*);
+    void (*video_get_size)(void*, unsigned, unsigned*, unsigned*);
+} vlc_api;
+
+static vlc_api vlc;
+static pthread_mutex_t vlc_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile int vlc_end_flag = 0;
+static volatile int vlc_error_flag = 0;
+
+static void vlc_event_callback(const void* event, void* opaque) {
+    // libvlc_event_t starts with its integer type.
+    int type = *(const int*)event;
+    if (type == 265) vlc_end_flag = 1;        // MediaPlayerEndReached
+    else if (type == 266) vlc_error_flag = 1; // MediaPlayerEncounteredError
+}
+
+static int resolve_symbols(void) {
+    #define RESOLVE(field, name) vlc.field = dlsym(vlc.handle, name); if (!vlc.field) return 0
+    RESOLVE(new_fn, "libvlc_new");
+    RESOLVE(release_fn, "libvlc_release");
+    RESOLVE(media_new_location, "libvlc_media_new_location");
+    RESOLVE(media_release, "libvlc_media_release");
+    RESOLVE(mp_new_from_media, "libvlc_media_player_new_from_media");
+    RESOLVE(mp_set_nsobject, "libvlc_media_player_set_nsobject");
+    RESOLVE(mp_play, "libvlc_media_player_play");
+    RESOLVE(mp_pause, "libvlc_media_player_pause");
+    RESOLVE(mp_set_pause, "libvlc_media_player_set_pause");
+    RESOLVE(mp_stop, "libvlc_media_player_stop");
+    RESOLVE(mp_release, "libvlc_media_player_release");
+    RESOLVE(mp_get_time, "libvlc_media_player_get_time");
+    RESOLVE(mp_get_length, "libvlc_media_player_get_length");
+    RESOLVE(mp_set_time, "libvlc_media_player_set_time");
+    RESOLVE(mp_is_playing, "libvlc_media_player_is_playing");
+    RESOLVE(mp_set_volume, "libvlc_audio_set_volume");
+    RESOLVE(mp_set_rate, "libvlc_media_player_set_rate");
+    RESOLVE(mp_event_manager, "libvlc_media_player_event_manager");
+    RESOLVE(event_attach, "libvlc_event_attach");
+    RESOLVE(set_crop, "libvlc_video_set_crop_geometry");
+    #undef RESOLVE
+    vlc.video_get_size = dlsym(vlc.handle, "libvlc_video_get_size");
+    return 1;
+}
+
+int YingshiVLCInit(const char* libraryPath, const char* pluginPath) {
+    if (vlc.instance) return 1;
+    if (!vlc.handle) {
+        vlc.handle = dlopen(libraryPath, RTLD_NOW | RTLD_LOCAL);
+        if (!vlc.handle) return 0;
+        if (!resolve_symbols()) return 0;
+    }
+    setenv("VLC_PLUGIN_PATH", pluginPath, 1);
+    const char* args[] = {"--no-video-title-show", "--quiet", "--network-caching=600"};
+    vlc.instance = vlc.new_fn(3, args);
+    return vlc.instance ? 1 : 0;
+}
+
+static void ensure_video_view(void) {
+    if (yingshiVideoView || !yingshiWebView) return;
+    yingshiVideoView = [[YingshiVideoView alloc] initWithFrame:NSMakeRect(0, 0, 0, 0)];
+    [yingshiVideoView setWantsLayer:YES];
+    [yingshiVideoView setHidden:YES];
+    [yingshiWebView addSubview:yingshiVideoView];
+}
+
+static void play_on_main(const char* address) {
+    if (!vlc.instance) return;
+    pthread_mutex_lock(&vlc_lock);
+    if (vlc.mp) {
+        vlc.mp_stop(vlc.mp);
+        vlc.mp_release(vlc.mp);
+        vlc.mp = NULL;
+    }
+    if (vlc.media) {
+        vlc.media_release(vlc.media);
+        vlc.media = NULL;
+    }
+    vlc_end_flag = 0;
+    vlc_error_flag = 0;
+    vlc.media = vlc.media_new_location(vlc.instance, address);
+    if (!vlc.media) {
+        pthread_mutex_unlock(&vlc_lock);
+        return;
+    }
+    vlc.mp = vlc.mp_new_from_media(vlc.media);
+    if (vlc.mp) {
+        ensure_video_view();
+        if (yingshiVideoView) vlc.mp_set_nsobject(vlc.mp, (void*)yingshiVideoView);
+        vlc.set_crop(vlc.mp, videoCrop);
+        vlc.mp_play(vlc.mp);
+        if (vlc.mp_event_manager && vlc.event_attach) {
+            void* manager = vlc.mp_event_manager(vlc.mp);
+            vlc.event_attach(manager, 265, vlc_event_callback, NULL);
+            vlc.event_attach(manager, 266, vlc_event_callback, NULL);
+        }
+    }
+    pthread_mutex_unlock(&vlc_lock);
+}
+
+void YingshiVLCPlay(const char* url) {
+    NSString* address = [NSString stringWithUTF8String:url];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        play_on_main([address UTF8String]);
+    });
+}
+
+void YingshiVLCStop(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pthread_mutex_lock(&vlc_lock);
+        if (vlc.mp) { vlc.mp_stop(vlc.mp); vlc.mp_release(vlc.mp); vlc.mp = NULL; }
+        if (vlc.media) { vlc.media_release(vlc.media); vlc.media = NULL; }
+        pthread_mutex_unlock(&vlc_lock);
+    });
+}
+
+void YingshiVLCPause(int paused) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pthread_mutex_lock(&vlc_lock);
+        if (vlc.mp) vlc.mp_set_pause(vlc.mp, paused);
+        pthread_mutex_unlock(&vlc_lock);
+    });
+}
+
+void YingshiVLCSeek(long long positionMs) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pthread_mutex_lock(&vlc_lock);
+        if (vlc.mp) vlc.mp_set_time(vlc.mp, positionMs);
+        pthread_mutex_unlock(&vlc_lock);
+    });
+}
+
+void YingshiVLCSetVolume(int volume) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pthread_mutex_lock(&vlc_lock);
+        if (vlc.mp) vlc.mp_set_volume(vlc.mp, volume);
+        pthread_mutex_unlock(&vlc_lock);
+    });
+}
+
+void YingshiVLCSetRate(float rate) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pthread_mutex_lock(&vlc_lock);
+        if (vlc.mp) vlc.mp_set_rate(vlc.mp, rate);
+        pthread_mutex_unlock(&vlc_lock);
+    });
+}
+
+void YingshiVLCGetState(double* position, double* duration, int* paused, int* width, int* height) {
+    *position = 0;
+    *duration = 0;
+    *paused = 1;
+    *width = 0;
+    *height = 0;
+    pthread_mutex_lock(&vlc_lock);
+    void* mp = vlc.mp;
+    if (mp) {
+        int64_t current = vlc.mp_get_time(mp);
+        int64_t length = vlc.mp_get_length(mp);
+        if (current > 0) *position = (double)current / 1000.0;
+        if (length > 0) *duration = (double)length / 1000.0;
+        *paused = vlc.mp_is_playing(mp) ? 0 : 1;
+        if (vlc.video_get_size) {
+            unsigned w = 0, h = 0;
+            vlc.video_get_size(mp, 0, &w, &h);
+            *width = (int)w;
+            *height = (int)h;
+        }
+    }
+    pthread_mutex_unlock(&vlc_lock);
+}
+
+int YingshiVLCTakeFlags(void) {
+    int flags = 0;
+    if (vlc_error_flag) { flags |= 1; vlc_error_flag = 0; }
+    if (vlc_end_flag) { flags |= 2; vlc_end_flag = 0; }
+    return flags;
+}
+
+void YingshiVideoBounds(double x, double y, double width, double height, int visible, const char *crop) {
+    NSString *geometry = [NSString stringWithUTF8String:crop];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ensure_video_view();
+        if (!yingshiVideoView) return;
+        if (visible && strcmp(videoCrop, geometry.UTF8String) != 0) {
+            strlcpy(videoCrop, geometry.UTF8String, sizeof(videoCrop));
+            if (vlc.mp) vlc.set_crop(vlc.mp, videoCrop);
+        }
+        NSRect bounds = yingshiWebView.bounds;
+        // WKWebView is flipped, so page coordinates already start at the top.
+        CGFloat top = [yingshiWebView isFlipped] ? y : (bounds.size.height - y - height);
+        yingshiVideoView.frame = NSMakeRect(x, top, width, height);
+        [yingshiVideoView setHidden:visible ? NO : YES];
+    });
+}
+
+void RunDesktopWindow(const char* url) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        NSRect frame = NSMakeRect(0, 0, 1280, 800);
+        NSWindow* window = [[NSWindow alloc] initWithContentRect:frame
+            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                      NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+            backing:NSBackingStoreBuffered defer:NO];
+        [window setTitle:@"好看视频"];
+        [window center];
+        WKWebViewConfiguration* configuration = [[WKWebViewConfiguration alloc] init];
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = YES;
+        // AVFoundation/AVPlayer is WebKit's media engine on macOS. Allow it to
+        // start playback and enter picture-in-picture without extra clicks.
+        configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+        [configuration.preferences setValue:@YES forKey:@"allowsPictureInPictureMediaPlayback"];
+        WKWebView* web = [[WKWebView alloc] initWithFrame:frame configuration:configuration];
+        yingshiWebView = web;
+        NSURL* target = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+        [web loadRequest:[NSURLRequest requestWithURL:target]];
+        [window setContentView:web];
+        yingshiDelegate = [[YingshiWindowDelegate alloc] init];
+        [NSApp setDelegate:yingshiDelegate];
+        [window setDelegate:yingshiDelegate];
+        [window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        [NSApp run];
+    }
+}
+
+void QuitDesktopApp(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSApp terminate:nil];
+    });
+}
+
+// macOS may classify .ts as TypeScript instead of MPEG transport stream.
+// Use the same extension list as the player, independent of Launch Services.
+@interface VideoPanelFilter : NSObject <NSOpenSavePanelDelegate>
+@property(nonatomic, copy) NSSet<NSString*>* extensions;
+@end
+
+@implementation VideoPanelFilter
+- (BOOL)panel:(id)sender shouldEnableURL:(NSURL*)url {
+    NSNumber* directory = nil;
+    [url getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nil];
+    return directory.boolValue || [self.extensions containsObject:url.pathExtension.lowercaseString];
+}
+@end
+
+// Called by the loopback server on a worker thread. Cocoa owns the dialog.
+char* PickVideoFile(const char* extensions) {
+    __block char* result = NULL;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        NSOpenPanel* panel = [NSOpenPanel openPanel];
+        panel.title = @"打开本地视频";
+        panel.canChooseDirectories = NO;
+        panel.allowsMultipleSelection = NO;
+        VideoPanelFilter* filter = [[VideoPanelFilter alloc] init];
+        filter.extensions = [NSSet setWithArray:[[NSString stringWithUTF8String:extensions] componentsSeparatedByString:@" "]];
+        panel.delegate = filter;
+        if ([panel runModal] == NSModalResponseOK && panel.URL.isFileURL)
+            result = strdup(panel.URL.fileSystemRepresentation);
+        panel.delegate = nil;
+        filter.extensions = nil;
+        [filter release];
+    });
+    return result;
+}

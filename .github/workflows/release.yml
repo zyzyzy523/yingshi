@@ -1,0 +1,144 @@
+name: Build release installers
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            runner: ubuntu-24.04
+          - target: macos-arm64
+            runner: macos-15
+          - target: macos-x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      YINGSHI_ARTIFACT_NAME: YingShi
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read version from tag
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a version tag such as v1.0.8" >&2
+            exit 1
+          fi
+          YINGSHI_VERSION="${GITHUB_REF_NAME#v}"
+          source installer/build-settings.sh
+          printf 'YINGSHI_VERSION=%s\n' "$VERSION" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install NSIS
+        if: matrix.target == 'windows-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes nsis
+      - name: Prepare bundled runtimes
+        run: ./installer/prepare-runtime.sh "$TARGET"
+      - name: Build and check installer
+        shell: bash
+        run: |
+          if [[ "$TARGET" == windows-x64 ]]; then
+            ./build_windows.sh
+          else
+            ./build_macos.sh "${TARGET#macos-}"
+            hdiutil verify "dist/YingShi-$YINGSHI_VERSION-$TARGET.dmg"
+            bundle=build/macos
+            if [[ "$TARGET" == macos-x64 ]]; then bundle=build/macos-x64; fi
+            runtime="$bundle/好看视频.app/Contents/Resources/runtime"
+            "$runtime/node/bin/node" --version
+            "$runtime/python/bin/python3" -B -c 'import base.spider, bs4, Crypto.Cipher.AES, lxml.etree, pyquery, requests, segno'
+          fi
+          cd dist
+          shasum -a 256 -c ./*.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.target }}
+          path: dist/YingShi-*
+          if-no-files-found: error
+          compression-level: 0
+
+  verify-windows:
+    name: Smoke test Windows installer
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-windows-x64
+          path: installer
+      - name: Install and check bundled runtimes
+        shell: pwsh
+        run: |
+          $installer = Get-Item 'installer/YingShi-*-Windows-x64-Setup.exe'
+          $installDir = Join-Path $env:RUNNER_TEMP 'ying-shi-smoke'
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$installDir" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "NSIS exited with $($process.ExitCode)" }
+          foreach ($file in '好看视频.exe', 'Uninstall.exe', 'web/index.html', 'runtime/vlc/libvlc.dll') {
+            if (!(Test-Path (Join-Path $installDir $file) -PathType Leaf)) { throw "Missing $file" }
+          }
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          if ($installer.VersionInfo.ProductVersion -ne $version) { throw 'Incorrect installer version' }
+          & (Join-Path $installDir 'runtime/node/node.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Node.js failed to start' }
+          & (Join-Path $installDir 'runtime/python/python.exe') -B -c 'import base.spider, bs4, Crypto.Cipher.AES, lxml.etree, pyquery, requests, segno'
+          if ($LASTEXITCODE -ne 0) { throw 'Python runtime or dependencies failed' }
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build, verify-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+      - name: Upload installers and checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          version="${GITHUB_REF_NAME#v}"
+          installers=(
+            "YingShi-$version-Windows-x64-Setup.exe"
+            "YingShi-$version-macos-arm64.dmg"
+            "YingShi-$version-macos-x64.dmg"
+          )
+          assets=()
+          for installer in "${installers[@]}"; do
+            shasum -a 256 -c "$installer.sha256"
+            assets+=("$installer" "$installer.sha256")
+          done
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --generate-notes
+          fi

@@ -1,0 +1,10 @@
+# Target              Cache filename                  SHA-256                                                           Download
+windows-x64 node-win-x64.zip b1fdb5635ba860f6bf71474f2ca882459a582de49b1d869451e3ad188e3943eb https://nodejs.org/dist/v22.17.1/node-v22.17.1-win-x64.zip
+windows-x64 python-win-x64.tar.gz b2beeb6595d743546592a04c476f80b0f840073c04f281993b07499f7c80fa9e https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.13.18%2B20261211-x86_64-pc-windows-msvc-install_only.tar.gz
+windows-x64 vlc-win64.zip fcf30850371ad10c9373cc4f0f4501e7dee49e3e9ae9f20c72fb2661a1ca6323 https://download.videolan.org/pub/videolan/vlc/3.0.24/win64/vlc-3.0.24-win64.zip
+macos-arm64 node-darwin-arm64.tar.gz a983f4f2a7b71512b78d7935b9ccf6b72120a255810070afd635c4146bca7b31 https://nodejs.org/dist/v22.17.1/node-v22.17.1-darwin-arm64.tar.gz
+macos-arm64 python-darwin-arm64.tar.gz 137a78fae17e63f1e099bb4efb721bcdd71325ad56bb2d548611a641e794f26f https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.13.18%2B20261211-aarch64-apple-darwin-install_only.tar.gz
+macos-arm64 vlc-macos-arm64.dmg 64a89d93cdd30b0e97131743e246373db82d6826ea882d265d46d74b136da2b7 https://download.videolan.org/pub/videolan/vlc/3.0.24/macosx/vlc-3.0.24-arm64.dmg
+macos-x64 node-darwin-x64.tar.gz b925103150fac0d23a44a45b2d88a01b73e5fff101e5dcfbae98d32c08d4bee3 https://nodejs.org/dist/v22.17.1/node-v22.17.1-darwin-x64.tar.gz
+macos-x64 python-darwin-x64.tar.gz 12948b9d71fc1e7818bb5087dd17a0a04fd8e293eab2d9a6603ad97c557c1430 https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.13.18%2B20261211-x86_64-apple-darwin-install_only.tar.gz
+macos-x64 vlc-macos-x64.dmg 1ef6c903e2dc026d4e58ddf7b2a9ed0eb6f8caf80a9a9f46f96490340b962707 https://download.videolan.org/pub/videolan/vlc/3.0.24/macosx/vlc-3.0.24-intel64.dmg

@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>好看视频</title><link rel="icon" type="image/png" href="assets/app-icon.png"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="cinema.css"></head>
+<body>
+<aside class="sidebar">
+  <button class="brand" id="brandHome"><img class="brand-icon" src="assets/app-icon.png" alt="">好看视频</button>
+  <nav class="library-nav" aria-label="主导航">
+    <button id="home" aria-current="page"><i data-icon="home"></i>首页</button>
+    <button id="directOpen"><i data-icon="link"></i>链接播放</button>
+    <button id="localOpen" hidden><i data-icon="folder"></i>本地播放</button>
+    <div class="nav-divider"></div>
+    <button id="historyOpen"><i data-icon="history"></i>观看历史</button>
+    <button id="favoritesOpen"><i data-icon="heart"></i>我的收藏</button>
+    <button id="downloadsOpen" hidden><i data-icon="download"></i>下载管理<b id="downloadBadge" hidden></b></button>
+    <div class="nav-spacer"></div>
+    <button id="settings"><i data-icon="layers"></i>片源管理</button>
+    <button id="advanced"><i data-icon="settings"></i>高级设置</button>
+    <button id="mobileLogout" hidden>退出登录</button>
+  </nav>
+</aside>
+<main>
+<header class="site-header">
+  <div id="searchBox" class="search-box"><form id="searchForm" class="search-form"><input id="keyword" maxlength="200" placeholder="搜索电影、剧集、综艺…" aria-label="搜索全部站源" required autocomplete="off"><button aria-label="搜索"><i data-icon="search"></i></button></form><div id="searchHistoryPanel" class="search-history-panel" hidden><div class="search-history-heading"><strong>最近搜索</strong><button id="clearSearchHistory" class="text-button" type="button">清空</button></div><div id="searchHistoryList" class="search-history-list"></div><p id="searchHistoryNotice" role="status"></p></div></div>
+  <div class="source-picker" id="sourcePicker">
+    <select id="source" hidden aria-hidden="true" tabindex="-1"></select>
+    <button id="sourceTrigger" class="source-trigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="sourcePanel"><span class="source-trigger-label">片源</span><span class="live-dot"></span><span id="sourceName">选择片源</span><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <section id="sourcePanel" class="source-panel" role="dialog" aria-label="切换片源" hidden><div class="source-panel-heading"><strong>切换片源</strong><span id="sourcePickerCount"></span></div><label class="source-search"><span aria-hidden="true"><i data-icon="search"></i></span><input id="sourceSearch" placeholder="搜索片源名称" aria-label="搜索片源" autocomplete="off"></label><div id="sourceChoices" class="source-choices"></div><p id="sourceNoResults" class="source-no-results" hidden>没有匹配的片源</p><div class="source-panel-footer"><span>选择后浏览该片源内容</span><button id="sourceManage">管理片源 <span aria-hidden="true">↗</span></button></div></section>
+  </div>
+</header>
+<div class="discovery" id="discovery">
+  <section id="welcome" hidden>
+    <div class="landscape">
+      <div>
+        <h1>你的私人影院</h1>
+        <p id="welcomeText">添加片源，或粘贴视频链接直接播放。</p>
+        <div class="hero-actions">
+          <button class="primary-button" id="footerSources"><i data-icon="plus"></i>添加片源</button>
+          <button id="welcomeDirect"><i data-icon="play"></i>链接播放</button>
+        </div>
+      </div>
+    </div>
+    <section class="setup">
+      <h2>快速导入</h2>
+      <div class="setup-grid">
+        <button id="quickSubscription"><i data-icon="rss"></i><span>订阅地址<small>添加 TVBox 订阅</small></span><i data-icon="next"></i></button>
+        <button id="quickFile"><i data-icon="file"></i><span>本地配置<small>导入 JSON 文件</small></span><i data-icon="next"></i></button>
+        <button id="quickRemote"><i data-icon="cloud"></i><span>远程配置<small>通过网址导入配置</small></span><i data-icon="next"></i></button>
+      </div>
+    </section>
+  </section>
+<nav class="channel-bar" aria-label="内容频道"><div id="categories" class="channels"><button class="active">精选</button></div><div id="categoryPicker" class="category-picker"><button id="categoryTrigger" class="category-trigger" type="button" aria-label="展开全部频道" title="全部频道" aria-haspopup="dialog" aria-expanded="false" aria-controls="categoryPanel" hidden><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="m5 7.5 5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button><section id="categoryPanel" class="category-panel" role="dialog" aria-label="全部频道" hidden><div class="category-panel-heading"><strong>全部频道</strong><span id="categoryCount"></span></div><label class="source-search"><span aria-hidden="true"><i data-icon="search"></i></span><input id="categorySearch" placeholder="搜索频道名称" aria-label="搜索频道" autocomplete="off"></label><div id="categoryChoices" class="category-choices"></div><p id="categoryNoResults" class="source-no-results" hidden>没有匹配的频道</p></section></div></nav>
+  <section id="highlights" hidden aria-label="片源精选">
+    <img id="heroBackdrop" alt=""><img id="heroPoster" alt="">
+    <div class="feature-details">
+      <small id="heroTag"></small><h1 id="heroTitle"></h1><p id="heroInfo"></p>
+      <div class="hero-actions"><button id="heroOpen" class="primary-button"><i data-icon="play"></i>选集播放</button></div>
+    </div>
+    <div id="heroNav"></div>
+  </section>
+</div>
+  <section id="playerSection" class="player-section" hidden aria-label="视频播放">
+    <div class="player-heading"><button id="backBrowse" class="text-button"><i data-icon="back"></i>返回</button><span id="playingSource" class="playing-source"></span><button id="playerDownloads" class="text-button" hidden><i data-icon="download"></i>下载管理</button><span id="capability"></span>
+      <select id="playbackSpeed" data-speed aria-label="播放倍速" title="播放倍速"></select>
+      <select id="pictureFit" aria-label="画面适配" title="铺满时会等比裁剪画面边缘">
+        <option value="contain" selected>原始比例</option><option value="cover">铺满画面</option>
+      </select></div>
+    <div class="watch-layout"><div class="watch-main"><div class="video-wrap" id="videoViewport"><button id="startEpisode" hidden aria-label="播放第一集"><i data-icon="play"></i><span></span></button><video id="video" controls playsinline preload="metadata"></video><canvas id="seekFrame" width="1" height="1" aria-hidden="true" hidden></canvas><div id="buffering" class="buffering" hidden><span class="buffering-spinner"></span><span id="bufferingText">缓冲中…</span></div><select id="fullscreenSpeed" data-speed aria-label="全屏倍速"></select><button id="browserFullscreen" class="browser-fullscreen" type="button" aria-controls="videoViewport">⛶ 全屏</button><div id="nativeControls" class="native-controls" hidden><input data-native="seek" class="native-seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="播放进度"><button data-native="pause" class="native-control-button" aria-label="暂停">Ⅱ</button><span data-native="time" class="native-time">0:00 / 0:00</span><span id="nativeBuffering" class="native-buffering" hidden>⟳ 缓冲中…</span><span class="native-control-spacer"></span><label class="native-volume">音量 <input data-native="volume" type="range" min="0" max="100" value="100" aria-label="音量"></label><select data-native="speed" data-speed aria-label="播放速度"></select><button data-native="repair" class="native-repair" type="button" title="用浏览器原画重试" hidden>画面黑屏</button><button data-native="fullscreen" class="native-control-button" aria-label="全屏">⛶</button></div><button id="resumePlayback" class="resume-playback" hidden>▶ 点击开始播放</button><iframe id="parserFrame" title="视频解析播放器" hidden allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"></iframe></div><div class="player-bar"><div><h2 id="title">等待开场</h2><p id="status" role="status">选择线路和集数开始观看</p></div><div class="playback-tools"><button id="favoriteToggle" class="favorite-toggle" hidden>☆ 收藏</button><button id="downloadVideo" class="text-button" hidden><i data-icon="download"></i><span>下载</span></button><button id="playbackSettings" class="text-button"><i data-icon="sliders"></i>播放设置</button><select id="mode" aria-label="播放模式" hidden><option value="original">内置播放器</option><option value="compatible">兼容播放</option></select></div></div><p id="downloadInfo" role="status" hidden></p><p id="description" class="description"></p></div>
+    <aside id="detail" class="episode-panel" hidden><div class="panel-heading"><h3>选集播放</h3><span id="episodeCount"></span></div><label for="line">播放线路</label><select id="line"></select><nav id="episodePages" class="episode-pages" aria-label="选集分页" hidden></nav><div id="episodes" class="episodes"></div></aside></div>
+  </section>
+  <section class="catalog-section" id="catalog"><div class="section-heading"><div class="section-title"><span class="section-marker"></span><h2 id="listTitle">为你推荐</h2><span id="count"></span></div><button id="refreshList" class="text-button"><i data-icon="refresh"></i>刷新</button></div><div id="filters" class="filters"></div><div id="searchSources" class="search-sources" hidden aria-label="按站源筛选搜索结果"></div><p id="notice" class="notice" role="status"></p><div id="list" class="cards"></div><div class="pages"><button id="prev">‹ 上一页</button><span id="page">1</span><button id="next">下一页 ›</button></div></section>
+  <footer><button id="quitApp" class="text-button" hidden>退出好看视频</button></footer>
+</main>
+<dialog id="downloadsDialog" class="downloads-dialog" aria-labelledby="downloadsTitle">
+  <div class="dialog-heading"><div><h2 id="downloadsTitle">下载管理</h2><p>退出应用会暂停下载，重新打开后可继续</p></div><button id="closeDownloads" class="icon-button" aria-label="关闭下载管理">×</button></div>
+  <div class="download-folder"><span id="downloadPath"></span><button id="openFolder"><i data-icon="folder"></i>打开文件夹</button></div>
+  <p id="downloadNotice" role="status"></p>
+  <div id="downloadList"></div>
+</dialog>
+<dialog id="configDialog" class="source-dialog">
+  <div class="dialog-heading"><div><span class="dialog-kicker">SOURCE LIBRARY</span><h2>片源管理</h2></div><button id="closeSettings" class="icon-button" aria-label="关闭源管理">×</button></div>
+  <nav class="source-tabs" aria-label="片源管理">
+    <button data-pane="sources">我的片源</button>
+    <button data-pane="subscribe">订阅</button>
+    <button data-pane="import">导入与导出</button>
+    <button data-pane="parsers">解析接口</button>
+  </nav>
+  <div class="config-toolbar"><button id="importConfigButton">↓ 导入配置</button><button id="exportConfig">↑ 导出配置</button><button id="importRemoteButton">链接导入</button><span>配置包含站源与解析接口</span></div><div id="remoteImportPanel" class="remote-import-panel" hidden><label for="remoteConfigUrl">远程配置地址</label><div><input id="remoteConfigUrl" type="url" placeholder="https://example.com/config.json"><button id="loadRemoteConfig" class="primary-button">读取配置</button></div></div>
+  <section class="subscription-panel" aria-labelledby="subscriptionTitle">
+    <h3 id="subscriptionTitle">总 JSON / TVBox 订阅</h3>
+    <label for="subscriptionPicker">已保存的订阅</label>
+    <div class="subscription-row"><select id="subscriptionPicker"></select><button id="switchSubscription" type="button" class="primary-button">切换订阅</button></div>
+    <form id="addSubscriptionForm"><label for="subscriptionUrl">新订阅地址</label>
+      <div class="subscription-row"><input id="subscriptionUrl" type="url" required placeholder="https://example.com/config.json" autocomplete="off" spellcheck="false"><button id="addSubscription" type="submit">添加订阅</button></div>
+    </form>
+    <label id="subscriptionLineField" hidden>当前订阅的线路<select id="subscriptionLine" aria-label="当前订阅的线路"></select></label>
+    <div class="subscription-actions"><label><input id="subscriptionEnabled" type="checkbox">启动时更新当前订阅</label><button id="refreshSubscription" type="button">立即更新</button><button id="saveSubscription" type="button">保存设置</button></div>
+    <p id="subscriptionStatus" role="status"></p>
+  </section>
+  <div class="source-manager"><aside class="source-library"><div class="library-heading"><span id="sourceTotal">已添加的源</span><button id="addSource" class="add-button">＋ 添加源</button></div><div id="managedSources" class="managed-sources"></div></aside>
+  <form id="sourceForm" class="source-editor"><div class="editor-title"><h3 id="editorTitle">编辑站源</h3><span id="sourceTypeBadge" class="type-badge">Python</span></div><div class="form-row"><label>源名称<input id="editName" placeholder="例如：我的影视源" required maxlength="80"></label><label>唯一标识<input id="editKey" placeholder="例如：my_source" required maxlength="120"></label></div>
+  <label>源类型<select id="editType"><option value="python">Python 站源</option><option value="js">JavaScript 站源</option><option value="api">影视 JSON / XML API、TVBox HTTP 服务</option><option value="jar">TVBox JAR（保留配置，待桥接）</option><option value="unsupported">TVBox 其他类型（仅保留配置）</option></select></label>
+  <label id="jsRuntimeField" hidden>JS 运行方式<select id="editRuntime"><option value="esm">ESM Spider</option><option value="drpy">drpy2 引擎 + ext 规则</option></select></label><label><span id="locationLabel">文件路径或远程地址</span><input id="editLocation" placeholder="minuo.py 或 https://…/spider.py" required></label><p id="typeHelp" class="field-help"></p><div class="form-row"><label>视频解析接口<select id="editParser"><option value="">跟随默认解析</option><option value="none">不使用外部解析</option></select></label><label>使用方式<select id="editParseMode"><option value="auto">线路要求解析时使用</option><option value="always">每次播放都使用解析</option></select></label></div><label class="search-participation"><input id="editEnabled" type="checkbox" checked> 启用此源</label><p class="field-help">禁用后，此源将从首页的片源列表隐藏，也不参与全站搜索。待桥接和暂不支持的源会保留此偏好，当前不会运行。</p><label class="search-participation"><input id="editSearchable" type="checkbox" checked> 参与全站搜索</label><label>扩展配置 <span class="optional">可选 · JSON 对象或字符串</span><textarea id="editExt" spellcheck="false" rows="5" placeholder="{}"></textarea></label><div class="editor-actions"><button id="deleteSource" type="button" class="danger-button">移除此源</button><button id="useSource" type="button">切换到此源</button><button id="saveSource" class="primary-button" type="submit">保存站源</button></div></form></div>
+  <section class="parser-manager"><div class="parser-section-heading"><div><h3>视频解析接口</h3><p>为 JS 等站源配置解析服务；每个站源可单独选择，也可跟随默认。</p></div><button id="addParser" type="button">＋ 添加解析</button></div><label class="default-parser-label">默认接口<select id="defaultParser" aria-label="默认视频解析接口"></select></label><div id="parserList" class="parser-list"></div>
+  <form id="parserForm" class="parser-editor" hidden><h4 id="parserEditorTitle">添加解析接口</h4><div class="form-row"><label>接口名称<input id="parserName" placeholder="例如：高清解析" required></label><label>返回类型<select id="parserType"><option value="json">JSON 媒体接口</option><option value="web">网页播放器</option></select></label></div><label>解析地址<input id="parserUrl" placeholder="https://example.com/api?url={url}" required></label><p class="field-help">支持 {url} 占位符、以 url= 结尾的地址，或自动追加 url 参数。JSON 接口需返回 url 或 data.url；网页解析在内嵌播放器中打开。</p><label>接口请求头 <span class="optional">可选 · JSON 对象，仅用于 JSON 解析请求</span><textarea id="parserHeaders" rows="3" spellcheck="false">{}</textarea></label><div class="editor-actions"><button id="cancelParser" type="button">取消</button><button class="primary-button" id="saveParser">保存解析接口</button></div></form></section>
+  <p id="configStatus" class="config-status" role="status"></p>
+  <details id="advancedConfig" class="advanced-config"><summary>批量导入 / 高级 JSON 配置</summary><p>支持本站配置或 TVBox JSON 配置，可包含远程 Python / JS 脚本和解析列表。远程脚本会下载到本机运行。</p><textarea id="configText" spellcheck="false" aria-label="完整站源 JSON 配置"></textarea><div class="dialog-actions"><label class="import-label">导入配置文件<input id="importConfig" type="file" accept=".json,application/json"></label><button id="saveConfig">保存完整配置</button></div></details>
+</dialog>
+<dialog id="directDialog" class="direct-dialog" aria-labelledby="directTitle">
+  <div class="dialog-heading"><div><h2 id="directTitle">打开视频</h2></div><button id="closeDirect" class="icon-button" aria-label="关闭链接播放">×</button></div>
+  <button type="button" id="openLocal" hidden><i data-icon="folder"></i><span>打开本地文件<small>TS、MP4、MKV、MOV 等视频格式</small></span><i data-icon="next"></i></button>
+  <label class="field-help" id="directLabel" for="directUrl">视频链接</label>
+  <form id="directForm"><input id="directUrl" placeholder="https://…/video.m3u8 或 .mp4" type="text" required autocomplete="off" spellcheck="false" aria-label="媒体地址"><button class="primary-button">立即播放</button></form>
+  <p id="directError" role="alert" class="error"></p>
+</dialog>
+<div id="episodeTooltip" class="episode-tooltip" role="tooltip" hidden></div>
+<dialog id="playbackSettingsDialog" class="playback-settings-dialog" aria-labelledby="playbackSettingsTitle"><div class="dialog-heading"><div><span class="dialog-kicker">PLAYBACK SETTINGS</span><h2 id="playbackSettingsTitle">播放设置</h2><p id="playbackSettingsSummary"></p></div><button id="closePlaybackSettings" class="icon-button" aria-label="关闭播放设置">×</button></div><form id="playbackSettingsForm" class="playback-settings-form"><label>应用范围<select id="skipScope"><option value="video">当前影片（所有集）</option><option value="global">所有视频默认</option></select></label><label class="skip-toggle"><input id="skipEnabled" type="checkbox" checked> 自动跳过片头片尾</label><div class="form-row"><label>片头时长（秒）<input id="skipIntro" type="number" min="0" max="3600" step="1" value="0" required></label><label>片尾时长（秒）<input id="skipOutro" type="number" min="0" max="3600" step="1" value="0" required></label></div><p class="field-help">填 0 表示不跳过。进入片尾时自动播放下一集，最后一集会结束播放。直播不自动跳过。</p><p id="playbackSettingsNotice" class="settings-notice" role="status"></p><div class="editor-actions"><button id="resetPlaybackSettings" type="button">恢复默认</button><button class="primary-button" type="submit">保存设置</button></div></form></dialog>
+<dialog id="historyDialog" class="history-dialog" aria-labelledby="historyTitle"><div class="dialog-heading"><div><span class="dialog-kicker">CONTINUE WATCHING</span><h2 id="historyTitle">观看历史</h2><p>按站源和片名合并，保留最近观看的集数与进度。</p></div><button id="closeHistory" class="icon-button" aria-label="关闭观看历史">×</button></div><div class="history-toolbar"><span id="historyTotal"></span><button id="clearHistory" class="danger-button">清空历史</button></div><p id="historyNotice" class="history-notice" role="status"></p><div id="historyList" class="history-list"></div><button id="moreHistory" class="history-more" hidden>加载更多</button></dialog>
+<dialog id="clearHistoryDialog" aria-labelledby="clearHistoryTitle">
+  <h2 id="clearHistoryTitle">清空观看历史？</h2>
+  <p>所有观看记录和续播进度都会删除，无法恢复。已下载的视频和收藏会保留。</p>
+  <div class="dialog-actions"><button id="cancelClear" autofocus>取消</button><button id="confirmClear">确认清空</button></div>
+</dialog>
+<dialog id="favoritesDialog" class="history-dialog" aria-labelledby="favoritesTitle"><div class="dialog-heading"><div><span class="dialog-kicker">MY COLLECTION</span><h2 id="favoritesTitle">我的收藏</h2><p>喜欢的影片，随时回来继续看。</p></div><button id="closeFavorites" class="icon-button" aria-label="关闭收藏">×</button></div><div class="history-toolbar"><span id="favoritesTotal"></span></div><p id="favoritesNotice" class="history-notice" role="status"></p><div id="favoritesList" class="history-list"></div><button id="moreFavorites" class="history-more" hidden>加载更多</button></dialog>
+<dialog id="advancedDialog" class="config-dialog advanced-dialog" aria-labelledby="advancedTitle">
+<div class="dialog-heading"><div><h2 id="advancedTitle">高级设置</h2><p>管理版本更新和手机访问。</p></div><button id="closeAdvanced" class="icon-button" aria-label="关闭高级设置">×</button></div>
+<section class="app-update" aria-labelledby="updateTitle"><h3 id="updateTitle">版本更新</h3><p id="appVersion" class="field-help">正在读取版本…</p><p id="updateNotice" class="settings-notice" role="status" aria-live="polite"></p><progress id="updateProgress" max="100" value="0" hidden aria-label="更新下载进度"></progress><p id="updateNotes" class="field-help" hidden></p><p class="field-help">更新将下载并打开本机安装包，然后退出当前应用。Windows 按安装向导完成更新；Mac 将新版拖入 Applications 替换原应用。配置、收藏和观看历史会保留。</p><div class="editor-actions"><button id="checkUpdate" type="button">检查更新</button><button id="installUpdate" class="primary-button" type="button" hidden>更新到最新版</button></div></section>
+<form id="networkForm" class="advanced-form"><label class="skip-toggle"><input id="networkEnabled" type="checkbox">开启手机访问</label><div class="form-row"><label>访问端口<input id="networkPort" type="number" min="1024" max="65535" value="8766" required></label><label>访问密码（可选）<input id="networkPassword" type="password" minlength="8" maxlength="256" autocomplete="new-password" placeholder="不设置可扫码进入"></label></div><p class="field-help">手机和电脑连接同一 Wi-Fi，电脑上的好看视频需保持运行。扫码直接进入，无需密码；手动输入地址时可用密码登录。已设置密码时留空即可保留。修改设置后需重新登录。</p><div id="networkAddresses" class="network-addresses"></div><p id="networkNotice" class="settings-notice" role="status"></p><div class="editor-actions"><button id="saveNetwork" class="primary-button" type="submit">保存设置</button></div></form></dialog>
+<script src="vendor/hls.min.js"></script><script src="vendor/dash.all.min.js"></script><script src="native-bridge.js"></script><script src="native-player.js"></script><script src="seek-preview.js"></script><script src="interface.js"></script><script src="app.js"></script>
+</body></html>
