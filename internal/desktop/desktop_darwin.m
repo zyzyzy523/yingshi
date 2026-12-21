@@ -4,29 +4,77 @@
 #import <pthread.h>
 #import <stdlib.h>
 
+static WKWebView* yingshiWebView = nil;
+static BOOL closing = NO;
+static void silencePlayer(void);
+
+// The system buttons and draggable title bar sit over the page background.
+// Reserve the actual title bar height, including when leaving full screen.
+static NSString* windowInsetScript(NSWindow* window) {
+    CGFloat inset = (window.styleMask & NSWindowStyleMaskFullScreen) ? 0 :
+        NSHeight(window.frame) - NSMaxY(window.contentLayoutRect);
+    return [NSString stringWithFormat:
+        @"document.documentElement.style.setProperty('--window-top', '%.0fpx')", inset];
+}
+
+static void finishClosing(void) {
+    if (!NSApp.running) return;
+    [NSApp stop:nil];
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+        location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
+        context:nil subtype:0 data1:0 data2:0] atStart:YES];
+}
+
+static void beginClosing(void) {
+    if (closing) return;
+    closing = YES;
+    [yingshiWebView.window orderOut:nil];
+    silencePlayer();
+    [yingshiWebView pauseAllMediaPlaybackWithCompletionHandler:nil];
+    // Keep the event loop and local API alive for the last history write.
+    // A suspended or crashed WebContent process must not block termination.
+    [yingshiWebView callAsyncJavaScript:
+        @"if (typeof saveHistory === 'function') await saveHistory(true);"
+        arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld
+        completionHandler:^(id result, NSError* error) { finishClosing(); }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{ finishClosing(); });
+}
+
 @interface YingshiWindowDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate>
 @end
 
 @implementation YingshiWindowDelegate
 - (BOOL)windowShouldClose:(id)sender {
-    [NSApp terminate:nil];
+    beginClosing();
     return NO;
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
-    // Return from RunDesktopWindow so the Go server can close active
-    // downloads and save their checkpoints before the process exits.
-    [sender stop:nil];
-    [sender postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
-        location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
-        context:nil subtype:0 data1:0 data2:0] atStart:NO];
+    beginClosing();
     return NSTerminateCancel;
+}
+- (void)windowDidEnterFullScreen:(NSNotification*)notification {
+    [yingshiWebView evaluateJavaScript:windowInsetScript(notification.object) completionHandler:nil];
+}
+- (void)windowDidExitFullScreen:(NSNotification*)notification {
+    [yingshiWebView evaluateJavaScript:windowInsetScript(notification.object) completionHandler:nil];
 }
 @end
 
 static YingshiWindowDelegate* yingshiDelegate = nil;
-static WKWebView* yingshiWebView = nil;
 static NSView* yingshiVideoView = nil;
 static char videoCrop[64] = "";
+
+// WKWebView would otherwise consume drags in the transparent title bar.
+@interface YingshiTitleBar : NSView
+@end
+
+@implementation YingshiTitleBar
+- (void)mouseDown:(NSEvent*)event {
+    if (event.clickCount == 2) [self.window performZoom:nil];
+    else [self.window performWindowDragWithEvent:event];
+}
+@end
 
 // The video surface is a sibling above the web content. Hit testing returns
 // nil so every click still reaches the web UI controls.
@@ -71,6 +119,12 @@ static vlc_api vlc;
 static pthread_mutex_t vlc_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int vlc_end_flag = 0;
 static volatile int vlc_error_flag = 0;
+
+static void silencePlayer(void) {
+    // libVLC stop may wait on a network read. Silence the output while Go
+    // cancels streams and finishes saving any download checkpoints.
+    if (vlc.mp) vlc.mp_set_volume(vlc.mp, 0);
+}
 
 static void vlc_event_callback(const void* event, void* opaque) {
     // libvlc_event_t starts with its integer type.
@@ -128,7 +182,7 @@ static void ensure_video_view(void) {
 }
 
 static void play_on_main(const char* address) {
-    if (!vlc.instance) return;
+    if (closing || !vlc.instance) return;
     pthread_mutex_lock(&vlc_lock);
     if (vlc.mp) {
         vlc.mp_stop(vlc.mp);
@@ -264,21 +318,46 @@ void RunDesktopWindow(const char* url) {
         NSRect frame = NSMakeRect(0, 0, 1280, 800);
         NSWindow* window = [[NSWindow alloc] initWithContentRect:frame
             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                      NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+                      NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
+                      NSWindowStyleMaskFullSizeContentView
             backing:NSBackingStoreBuffered defer:NO];
         [window setTitle:@"好看视频"];
+        window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        window.titleVisibility = NSWindowTitleHidden;
+        window.titlebarAppearsTransparent = YES;
+        window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+        window.backgroundColor = [NSColor colorWithSRGBRed:9/255.0 green:14/255.0 blue:32/255.0 alpha:1];
         [window center];
         WKWebViewConfiguration* configuration = [[WKWebViewConfiguration alloc] init];
+        WKUserScript* inset = [[WKUserScript alloc] initWithSource:windowInsetScript(window)
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
+        [configuration.userContentController addUserScript:inset];
+        [inset release];
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = YES;
         // AVFoundation/AVPlayer is WebKit's media engine on macOS. Allow it to
         // start playback and enter picture-in-picture without extra clicks.
         configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
         [configuration.preferences setValue:@YES forKey:@"allowsPictureInPictureMediaPlayback"];
         WKWebView* web = [[WKWebView alloc] initWithFrame:frame configuration:configuration];
+        web.underPageBackgroundColor = window.backgroundColor;
         yingshiWebView = web;
         NSURL* target = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
         [web loadRequest:[NSURLRequest requestWithURL:target]];
-        [window setContentView:web];
+        NSView* content = window.contentView;
+        web.frame = content.bounds;
+        web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [content addSubview:web];
+        YingshiTitleBar* dragArea = [[YingshiTitleBar alloc] initWithFrame:NSZeroRect];
+        dragArea.translatesAutoresizingMaskIntoConstraints = NO;
+        [content addSubview:dragArea];
+        NSLayoutGuide* layout = window.contentLayoutGuide;
+        [NSLayoutConstraint activateConstraints:@[
+            [dragArea.topAnchor constraintEqualToAnchor:content.topAnchor],
+            [dragArea.bottomAnchor constraintEqualToAnchor:layout.topAnchor],
+            [dragArea.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
+            [dragArea.trailingAnchor constraintEqualToAnchor:content.trailingAnchor]
+        ]];
+        [dragArea release];
         yingshiDelegate = [[YingshiWindowDelegate alloc] init];
         [NSApp setDelegate:yingshiDelegate];
         [window setDelegate:yingshiDelegate];
@@ -290,7 +369,7 @@ void RunDesktopWindow(const char* url) {
 
 void QuitDesktopApp(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        [NSApp terminate:nil];
+        beginClosing();
     });
 }
 

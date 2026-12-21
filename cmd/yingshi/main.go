@@ -117,22 +117,34 @@ func run(desktopMode bool) error {
 	})
 	app.LAN.StartSaved()
 
-	httpServer := &http.Server{Handler: app.MainHandler()}
+	requests, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+	httpServer := &http.Server{
+		Handler:     app.MainHandler(),
+		BaseContext: func(net.Listener) context.Context { return requests },
+	}
 	if err := app.RestoreDownloads(filepath.Join(apppaths.WorkDir(), "download-jobs")); err != nil {
 		fmt.Fprintln(os.Stderr, "恢复下载记录：", err)
 	}
 	shutdown := func() {
+		grace := 5 * time.Second
+		if desktopMode {
+			// Media streams and native player events can outlive the window.
+			// Cancel them before draining the remaining local API requests.
+			cancelRequests()
+			grace = 250 * time.Millisecond
+		}
 		app.CloseDownloads()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), grace)
 		defer cancel()
-		_ = httpServer.Shutdown(ctx)
+		if err := httpServer.Shutdown(ctx); err != nil {
+			_ = httpServer.Close()
+		}
 	}
 	app.Shutdown = shutdown
-	if desktopMode {
-		app.Shutdown = func() {
-			shutdown()
-			desktop.Quit()
-		}
+	if desktopMode && (runtime.GOOS == "darwin" || runtime.GOOS == "windows") {
+		// Run returns after the native window closes and owns server shutdown.
+		app.Shutdown = desktop.Quit
 	}
 	serveErrors := make(chan error, 1)
 	go func() {
