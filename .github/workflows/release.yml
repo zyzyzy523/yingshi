@@ -129,12 +129,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: installer-*
           path: dist
           merge-multiple: true
-      - name: Upload installers and checksums
+      - name: Generate version.json from verified installers
+        run: python3 installer/version_manifest.py
+      - name: Upload installers, checksums and version.json
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -152,6 +157,7 @@ jobs:
             shasum -a 256 -c "$installer.sha256"
             assets+=("$installer" "$installer.sha256")
           done
+          assets+=(version.json)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           else

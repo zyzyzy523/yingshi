@@ -14,7 +14,7 @@
     <button id="downloadsOpen" hidden><i data-icon="download"></i>下载管理<b id="downloadBadge" hidden></b></button>
     <div class="nav-spacer"></div>
     <button id="settings"><i data-icon="layers"></i>片源管理</button>
-    <button id="advanced"><i data-icon="settings"></i>系统设置</button>
+    <button id="advanced"><i data-icon="settings"></i>系统设置<b id="updateBadge" hidden>新</b></button>
     <button id="mobileLogout" hidden>退出登录</button>
   </nav>
 </aside>
@@ -28,6 +28,11 @@
   </div>
 </header>
 <div class="discovery" id="discovery">
+  <div id="updateBanner" role="status" hidden>
+    <strong id="updateSummary"></strong>
+    <button id="viewUpdate" type="button">查看更新</button>
+    <button id="dismissUpdate" type="button" aria-label="稍后提醒">×</button>
+  </div>
   <section id="welcome" hidden>
     <div class="landscape">
       <div>
@@ -140,7 +145,7 @@
     <div class="editor-actions"><button id="saveDownloadSettings" class="primary-button" type="submit" disabled>保存下载设置</button></div>
   </form>
 </section>
-<section class="app-update" aria-labelledby="updateTitle"><h3 id="updateTitle">版本更新</h3><p id="appVersion" class="field-help">正在读取版本…</p><p id="updateNotice" class="settings-notice" role="status" aria-live="polite"></p><progress id="updateProgress" max="100" value="0" hidden aria-label="更新下载进度"></progress><p id="updateNotes" class="field-help" hidden></p><p class="field-help">更新将下载并打开本机安装包，然后退出当前应用。Windows 按安装向导完成更新；Mac 将新版拖入 Applications 替换原应用。配置、收藏和观看历史会保留。</p><div class="editor-actions"><button id="checkUpdate" type="button">检查更新</button><button id="installUpdate" class="primary-button" type="button" hidden>更新到最新版</button></div></section>
+<section class="app-update" aria-labelledby="updateTitle"><h3 id="updateTitle">版本更新</h3><p id="appVersion" class="field-help">正在读取版本…</p><p id="updateNotice" class="settings-notice" role="status" aria-live="polite"></p><progress id="updateProgress" max="100" value="0" hidden aria-label="更新下载进度"></progress><p id="updateNotes" class="field-help" hidden></p><p class="field-help" id="updateHelp" hidden>安装包校验通过后会自动打开，当前应用将退出。Windows 请按向导安装，Mac 请将新版拖入「应用程序」替换旧版。配置、收藏和观看历史会保留。</p><div class="editor-actions"><button id="checkUpdate" type="button" disabled>检查更新</button><button id="installUpdate" class="primary-button" type="button" hidden>更新到最新版</button></div></section>
 <form id="networkForm" class="advanced-form"><label class="skip-toggle"><input id="networkEnabled" type="checkbox">开启手机访问</label><div class="form-row"><label>访问端口<input id="networkPort" type="number" min="1024" max="65535" value="8766" required></label><label>访问密码（可选）<input id="networkPassword" type="password" minlength="8" maxlength="256" autocomplete="new-password" placeholder="不设置可扫码进入"></label></div><p class="field-help">手机和电脑连接同一 Wi-Fi，电脑上的好看视频需保持运行。扫码直接进入，无需密码；手动输入地址时可用密码登录。已设置密码时留空即可保留。修改设置后需重新登录。</p><div id="networkAddresses" class="network-addresses"></div><p id="networkNotice" class="settings-notice" role="status"></p><div class="editor-actions"><button id="saveNetwork" class="primary-button" type="submit">保存设置</button></div></form></dialog>
 <script src="vendor/hls.min.js"></script><script src="vendor/dash.all.min.js"></script><script src="native-bridge.js"></script><script src="native-player.js"></script><script src="seek-preview.js"></script><script src="interface.js"></script><script src="app.js"></script>
 </body></html>

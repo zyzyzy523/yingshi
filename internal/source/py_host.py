@@ -7,6 +7,9 @@ import secrets
 import sys
 import threading
 import time
+import urllib.request
+from http.client import IncompleteRead
+from socket import _GLOBAL_DEFAULT_TIMEOUT, getdefaulttimeout
 from urllib.parse import urlsplit
 
 # The JSON line protocol must own stdout. User sources commonly call print(),
@@ -37,8 +40,7 @@ class IncompleteSourceResponse(RuntimeError):
 
 def incomplete_response(error):
     # requests and urllib3 may wrap IncompleteRead or include its repr in
-    # another exception. Import http.client only on an error path.
-    from http.client import IncompleteRead
+    # another exception.
 
     pending = [error]
     visited = set()
@@ -110,6 +112,74 @@ def configure_wogg_catalog(module, spider):
 
     spider.categoryContent = try_mirrors(spider.categoryContent)
     spider.searchContent = try_mirrors(spider.searchContent)
+
+
+_urlopen = urllib.request.urlopen
+_catalog_read = threading.local()
+
+
+def retry_chunked_body(url, headers, response, timeout):
+    import requests
+
+    # Keep content encoding intact because the source still sees urllib's
+    # original response object and may handle decompression itself.
+    if not any(name.lower() == 'accept-encoding' for name in headers):
+        headers['Accept-Encoding'] = 'identity'
+    with requests.Session() as session:
+        # Honor proxy settings without adding credentials from .netrc.
+        session.auth = lambda request: request
+        with session.get(url, headers=headers, timeout=timeout, stream=True,
+                         allow_redirects=False) as retry:
+            if (retry.status_code != 200 or
+                    retry.headers.get('Content-Encoding', 'identity').lower()
+                    != response.headers.get('Content-Encoding', 'identity').lower()):
+                raise ValueError('catalog response changed')
+            return b''.join(retry.raw.stream(65536, decode_content=False))
+
+
+def catalog_urlopen(url, data=None, timeout=_GLOBAL_DEFAULT_TIMEOUT, *, context=None, **kwargs):
+    response = _urlopen(url, data, timeout, context=context, **kwargs)
+    if (not getattr(_catalog_read, 'active', False) or context is not None or kwargs
+            or urllib.request._opener is not _default_opener
+            or not getattr(response, 'chunked', False) or response.status != 200):
+        return response
+    request = url if isinstance(url, urllib.request.Request) else urllib.request.Request(url)
+    address = request.full_url
+    headers = dict(request.header_items())
+    for name, value in _default_opener.addheaders:
+        if not request.has_header(name.capitalize()):
+            headers[name] = value
+    if (request.get_method() != 'GET' or data is not None or request.data is not None
+            or response.geturl() != address or urlsplit(address).scheme not in ('http', 'https')
+            or any(name.lower() == 'range' for name in headers)):
+        return response
+
+    original_read = response.read
+
+    def read(amount=None):
+        first = not response.isclosed() and response.chunk_left is None
+        response.read = original_read
+        try:
+            return original_read(amount)
+        except IncompleteRead:
+            if first and amount is None:
+                try:
+                    retry_timeout = getdefaulttimeout() if timeout is _GLOBAL_DEFAULT_TIMEOUT else timeout
+                    return retry_chunked_body(address, headers, response, retry_timeout or 10)
+                except Exception:
+                    pass
+            raise
+
+    response.read = read
+    return response
+
+
+# Only instrument the default urllib opener. Explicit handlers, cookies and
+# certificate contexts supplied by sources keep their original transport.
+_default_opener = urllib.request.build_opener()
+if urllib.request._opener is None:
+    urllib.request.install_opener(_default_opener)
+urllib.request.urlopen = catalog_urlopen
 
 
 def load(path, ext):
@@ -215,6 +285,9 @@ for line in sys.stdin:
         continue
     try:
         request = json.loads(line)
+        _catalog_read.active = request['action'] in ('home', 'category', 'search', 'detail')
         output({'result': call(request['action'], request.get('params') or {})})
     except Exception as error:  # noqa: BLE001
         output({'error': str(error)})
+    finally:
+        _catalog_read.active = False

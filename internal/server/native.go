@@ -70,6 +70,12 @@ func (app *App) nativeEvents(writer http.ResponseWriter, request *http.Request) 
 
 // nativePost dispatches the bridge actions used by native-player.js.
 func (app *App) nativePost(route string, body map[string]any) (any, error) {
+	if action, ok := strings.CutPrefix(route, "/api/native/updates/"); ok {
+		if !app.desktopMode() || app.updates == nil {
+			return nil, errors.New("请在桌面安装版中检查更新")
+		}
+		return app.updates.Run(action, app.Shutdown)
+	}
 	// Window fullscreen is handled by the desktop shell even when the
 	// embedded media engine is unavailable (browser playback fallback).
 	if route == "/api/native/fullscreen" {

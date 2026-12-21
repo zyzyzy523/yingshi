@@ -280,6 +280,69 @@ class Spider:
 	}
 }
 
+func TestPythonCatalogRecoversFromTruncatedChunkedResponse(t *testing.T) {
+	python := pythonExecutable()
+	if python == "" || exec.Command(python, "-c", "import requests").Run() != nil {
+		t.Skip("Python requests not available")
+	}
+	var reads atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Source") != "fixture" {
+			t.Error("source header missing")
+		}
+		body := `{"list":[{"vod_id":"1","vod_name":"Movie"}]}`
+		if reads.Add(1) == 1 || r.URL.Path == "/stream" {
+			conn, buffer, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			buffer.WriteString("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n" + body[:2] + "\r\n")
+			buffer.Flush()
+			return
+		}
+		io.WriteString(w, body)
+	}))
+	defer upstream.Close()
+
+	old := apppaths.DataRoot
+	apppaths.DataRoot = t.TempDir()
+	defer func() { apppaths.DataRoot = old }()
+	path := filepath.Join(apppaths.DataRoot, "catalog.py")
+	if err := os.WriteFile(path, []byte(`
+import json
+from urllib.request import Request, urlopen
+
+class Spider:
+    def init(self, ext):
+        self.url = ext["upstream"]
+    def homeContent(self, _):
+        try:
+            with urlopen(Request(self.url, headers={"X-Source": "fixture"}), timeout=5) as response:
+                return json.loads(response.read())
+        except Exception:
+            return {"list": []}
+    def categoryContent(self, *_):
+        with urlopen(Request(self.url + "/stream", headers={"X-Source": "fixture"}), timeout=5) as response:
+            return {"list": [response.read(2).decode()]}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := map[string]any{"type": "python", "path": path, "key": "catalog",
+		"ext": map[string]any{"upstream": upstream.URL}}
+	manager := newManager()
+	defer func() { manager.Close(manager.Clear()) }()
+	result, err := Query(manager, cfg, "home", nil)
+	if err != nil || len(result.(map[string]any)["list"].([]any)) != 1 || reads.Load() != 2 {
+		t.Fatalf("catalog did not recover: %v, %v, %d requests", result, err, reads.Load())
+	}
+	result, err = Query(manager, cfg, "category", map[string]any{"tid": "1"})
+	if err != nil || result.(map[string]any)["list"].([]any)[0] != `{"` || reads.Load() != 3 {
+		t.Fatalf("bounded read was altered: %v, %v, %d requests", result, err, reads.Load())
+	}
+}
+
 // TestJavaScriptHostProtocol checks the same protocol isolation for JS
 // sources that write to process.stdout.
 func TestJavaScriptHostProtocol(t *testing.T) {

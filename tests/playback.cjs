@@ -291,6 +291,57 @@ async function verify(page, address) {
   assert.deepEqual(errors,[]);
 }
 
+async function verifyUpdates(page,address) {
+  page.setDefaultTimeout(6000);
+  let checks=0, installs=0;
+  const state={current:'1.0.9',latest:'',phase:'idle',configured:true,progress:null};
+  await page.route('**/api/config',async route=>{
+    const original=await route.fetch();
+    return route.fulfill({response:original,json:{...await original.json(),desktop:true}});
+  });
+  await page.route('**/api/native/updates/*',async route=>{
+    const request=route.request();
+    assert.ok(request.headers()['x-tvbox-token']);
+    if(request.url().endsWith('/check')){
+      checks++;
+      if(checks===2)return route.fulfill({status:503,json:{error:'暂时无法连接'}});
+      state.phase='checking';
+    }else if(request.url().endsWith('/install')){
+      installs++;
+      state.phase='downloading';state.progress=35;
+    }else if(state.phase==='checking'){
+      Object.assign(state,{phase:'available',latest:'1.0.13',notes:'更新说明'});
+    }else if(state.phase==='downloading'){
+      Object.assign(state,{phase:'available',message:'安装包校验失败'});
+    }
+    return route.fulfill({json:state});
+  });
+  await page.goto(address+'?shell=desktop');
+  await page.waitForSelector('#updateBanner');
+  assert.equal(await page.textContent('#updateSummary'),'发现新版本 1.0.13');
+  assert.equal(checks,1);
+  assert.equal(installs,0);
+  await page.click('#viewUpdate');
+  await page.waitForSelector('#installUpdate');
+  assert.equal(await page.textContent('#updateNotes'),'更新说明');
+  await page.click('#checkUpdate');
+  await page.getByText('暂时无法连接',{exact:true}).waitFor();
+  await page.click('#checkUpdate');
+  await page.waitForSelector('#installUpdate');
+  assert.equal(checks,3);
+  await page.click('#installUpdate');
+  await page.waitForSelector('#updateProgress');
+  await page.getByText('安装包校验失败',{exact:true}).waitFor();
+  assert.equal(installs,1);
+  assert.ok(await page.isEnabled('#installUpdate'));
+  await page.click('#closeAdvanced');
+  await page.click('#dismissUpdate');
+  assert.ok(await page.isHidden('#updateBanner'));
+  assert.ok(await page.isVisible('#updateBadge'));
+  await page.close();
+  console.log('Desktop update notification, retry and download controls passed');
+}
+
 // Exercise the macOS desktop HLS selection in Chrome. Require a decoded frame
 // both before and after seeking, since audio alone also emits "playing".
 async function verifyHEVC(page, address) {
@@ -488,6 +539,7 @@ async function run() {
     child=running.child;
     const address=await running.address;
     browser=await chromium.launch({channel:'chrome',headless:true,args:['--autoplay-policy=no-user-gesture-required']});
+    await verifyUpdates(await browser.newPage(),address);
     await verify(await browser.newPage({viewport:{width:1280,height:800}}),address);
     if(process.platform==='darwin')await verifyHEVC(await browser.newPage(),address);
     await verifyNativeSeek(await browser.newPage(),address);

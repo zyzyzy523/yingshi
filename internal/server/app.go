@@ -24,6 +24,7 @@ import (
 	"yingshi/internal/playback"
 	"yingshi/internal/source"
 	"yingshi/internal/transcode"
+	"yingshi/internal/update"
 )
 
 // Version is reported by the health endpoint and shown in settings.
@@ -53,6 +54,7 @@ type App struct {
 	Native    *native.Controller
 	Ready     *sync.WaitGroup
 	Shutdown  func()
+	updates   *update.Manager
 
 	imageMu         sync.Mutex
 	imageCache      map[string]imageEntry
@@ -93,6 +95,7 @@ func New(registry *playback.Registry, sources *source.Manager, transcoder *trans
 	buffer := make([]byte, 32)
 	_, _ = rand.Read(buffer)
 	return &App{
+		updates:  update.New(Version),
 		Token:    base64.RawURLEncoding.EncodeToString(buffer),
 		Registry: registry, Sources: sources, Transcode: transcoder,
 		imageCache: map[string]imageEntry{}, imageFlight: map[string]*imageFlight{},

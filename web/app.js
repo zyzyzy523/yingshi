@@ -499,6 +499,7 @@ async function init() {
   subscription=data.subscription || {enabled:false,url:'',last_success:0,error:''};
   mobileViewer=Boolean(data.mobile_viewer);
   appPlatform=data.platform || '';
+  if(data.desktop && !mobileViewer && window.desktopApp?.updates)runUpdate('check');
   const localEnabled=desktopPlaybackEnabled() && data.desktop && ['darwin','windows'].includes(appPlatform);
   $('localOpen').hidden=$('openLocal').hidden=!localEnabled;
   if(localEnabled){
@@ -1848,13 +1849,19 @@ async function renderNetworkSettings(data){
   $('networkNotice').textContent=data.error || (data.enabled?'手机访问已开启，扫码免密进入。':'手机访问已关闭。');
   if(data.enabled)await loadPairingCards(generation);
 }
-let updateTimer=null;
+let updateTimer=null, updateRequest=0, dismissedUpdate='';
 function renderUpdate(state){
   $('appVersion').textContent=`当前版本 ${state.current}${state.latest?' · 最新版本 '+state.latest:''}`;
   const busy=['checking','downloading','opening','opened'].includes(state.phase);
   $('checkUpdate').disabled=busy || !state.configured;
   $('installUpdate').hidden=!['available','downloading','opening','opened'].includes(state.phase);
   $('installUpdate').disabled=busy;
+  $('updateHelp').hidden=$('installUpdate').hidden;
+  const available=state.phase==='available';
+  $('appVersion').dataset.latest=state.latest || '';
+  $('updateBadge').hidden=!available;
+  $('updateBanner').hidden=!available || state.latest===dismissedUpdate;
+  $('updateSummary').textContent=available?'发现新版本 '+state.latest:'';
   $('updateProgress').hidden=state.phase!=='downloading';
   if(state.progress===null)$('updateProgress').removeAttribute('value');else $('updateProgress').value=state.progress;
   $('updateNotes').textContent=state.notes || '';$('updateNotes').hidden=!state.notes;
@@ -1864,22 +1871,39 @@ function renderUpdate(state){
     downloading:state.progress===null?'正在下载更新…':`正在下载更新… ${state.progress}%`,opening:'下载完成，正在打开安装程序…',opened:'安装程序已打开，应用即将退出，请完成安装。'
   }[state.phase] || '检查更新失败，请重试。');
 }
-async function loadUpdateStatus(){
+async function runUpdate(action){
   clearTimeout(updateTimer);
-  if(!$('advancedDialog').open)return;
+  const request=++updateRequest;
   if(!window.desktopApp?.updates){
     try{const health=await api('/api/health');$('appVersion').textContent='当前版本 '+health.version;}catch{$('appVersion').textContent='当前版本读取失败';}
-    $('checkUpdate').disabled=true;$('updateNotice').textContent='请在桌面安装版中检查和安装更新。';return;
+    $('checkUpdate').hidden=true;$('updateNotice').textContent='请在桌面安装版中检查和安装更新。';return;
   }
-  try{renderUpdate(await window.desktopApp.updates.status());}
-  catch(error){$('updateNotice').textContent=error.message;}
-  if($('advancedDialog').open)updateTimer=setTimeout(loadUpdateStatus,700);
+  if(action!=='status'){
+    $('checkUpdate').disabled=$('installUpdate').disabled=true;
+    $('updateNotice').textContent=action==='check'?'正在检查新版本…':'正在下载更新…';
+  }
+  try{
+    const state=await window.desktopApp.updates[action]();
+    if(request!==updateRequest)return;
+    renderUpdate(state);
+    if(['checking','downloading','opening'].includes(state.phase)){
+      updateTimer=setTimeout(()=>runUpdate('status'),state.phase==='checking'?350:700);
+    }
+  }catch(error){
+    if(request!==updateRequest)return;
+    $('updateNotice').textContent=error.message;
+    $('checkUpdate').disabled=false;
+    $('installUpdate').hidden=true;
+  }
 }
-async function runUpdate(action){
-  $('checkUpdate').disabled=true;$('installUpdate').disabled=true;
-  try{renderUpdate(await window.desktopApp.updates[action]());}
-  catch(error){$('updateNotice').textContent=error.message;}
-}
+$('dismissUpdate').onclick=()=>{
+  dismissedUpdate=$('appVersion').dataset.latest;
+  $('updateBanner').hidden=true;
+};
+$('viewUpdate').onclick=()=>{
+  $('advanced').click();
+  $('updateTitle').parentElement.scrollIntoView({block:'center'});
+};
 $('checkUpdate').onclick=()=>runUpdate('check');
 $('installUpdate').onclick=()=>runUpdate('install');
 async function loadDownloadSettings(){
@@ -1907,11 +1931,11 @@ $('downloadSettingsForm').onsubmit=async event=>{
 };
 $('advanced').onclick=async()=>{
   $('advancedDialog').showModal();$('networkNotice').textContent='正在读取设置…';
-  loadUpdateStatus();
+  runUpdate('status');
   loadDownloadSettings();
   try{await renderNetworkSettings(await api('/api/network',{}));}catch(error){$('networkNotice').textContent=error.message;}
 };
-$('advancedDialog').addEventListener('close',()=>{++networkRender;clearPairingTimer();clearTimeout(updateTimer);$('networkAddresses').replaceChildren();});
+$('advancedDialog').addEventListener('close',()=>{++networkRender;clearPairingTimer();$('networkAddresses').replaceChildren();});
 $('mobileLogout').onclick=async()=>{await stop();await api('/api/logout',{}).catch(()=>{});window.location.assign('/login');};
 $('closeAdvanced').onclick=()=>$('advancedDialog').close();
 $('networkForm').onsubmit=async event=>{

@@ -50,6 +50,11 @@
   Object.defineProperty(window, 'desktopApp', {
     value: Object.freeze({
       player,
+      updates: Object.freeze({
+        status: () => call('updates/status'),
+        check: () => call('updates/check'),
+        install: () => call('updates/install')
+      }),
       setFullscreen: active => player.fullscreen(active),
       quit: async () => {
         await fetch('/api/quit', {

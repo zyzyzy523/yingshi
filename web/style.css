@@ -77,6 +77,12 @@ dialog label:has(input[type=checkbox]) {display:flex;align-items:center;gap:9px}
 .settings-notice,.config-status,#subscriptionStatus {color:var(--accent);overflow-wrap:anywhere}
 .advanced-dialog {width:640px}
 .app-update {display:grid;gap:12px;padding:22px 26px;border-bottom:1px solid var(--line)}
+#updateBanner {display:flex;align-items:center;gap:12px;padding:10px 14px;margin-bottom:16px;background:var(--tint);border:1px solid var(--line);border-radius:12px}
+#updateBanner strong {margin-right:auto;color:var(--accent)}
+#updateBanner button {padding:5px 10px}
+#dismissUpdate {font-size:18px;border:0;background:none}
+#updateProgress {width:100%}
+#updateNotes {white-space:pre-wrap}
 #downloadSettingsForm {display:grid;gap:10px}
 #downloadWorkers {width:8rem}
 #downloadSettingsNotice:empty {display:none}

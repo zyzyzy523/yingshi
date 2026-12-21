@@ -97,7 +97,13 @@ git tag -a v1.0.8 -m 'Release v1.0.8'
 git push origin v1.0.8
 ```
 
-tag 决定安装包文件名、安装程序版本、macOS 应用版本和应用设置中显示的版本。Actions 构建 Windows x64、macOS arm64 和 macOS x64，校验 DMG，并在 Windows runner 上静默安装 EXE、检查内置运行时。所有任务通过后，三个安装包及其 SHA-256 文件会上传到同名 GitHub Release。Linux 通过浏览器运行，当前发布矩阵覆盖原生桌面版本。
+tag 决定安装包文件名、安装程序版本、macOS 应用版本和应用设置中显示的版本。Actions 构建 Windows x64、macOS arm64 和 macOS x64，校验 DMG，并在 Windows runner 上静默安装 EXE、检查内置运行时。所有任务通过后，三个安装包、各自的 SHA-256 文件和一份 [version.json](https://github.com/zyzyzy523/yingshi/releases/latest/download/version.json) 会上传到同名 GitHub Release。Linux 通过浏览器运行，当前发布矩阵覆盖原生桌面版本。
+
+### 同步应用更新
+
+桌面版启动时和点击「系统设置 → 检查更新」时会读取 [原更新地址](https://boxtest.s3.bitiful.net/dist/version.json)，按本机平台比较版本号。发现新版后，用户可以点击「更新到最新版」。应用会核对安装包的大小和 SHA-256，校验通过后打开安装包并退出。
+
+发布后，从 GitHub Release 下载 `version.json`，可填写顶层 `notes` 作为更新说明，再上传到原更新地址。工作流不会自动改动自己的服务器。文件中 `platforms` 下的 `macos-arm64`、`macos-x64` 和 `windows-x64` 分别包含版本号、该版本安装包的固定下载地址、字节数和安装包本身的 SHA-256。若改用自有镜像，只替换对应的 `url`，并确保镜像文件与原包完全一致。
 
 ### 播放架构
 
