@@ -76,15 +76,16 @@ type videoWndClassEx struct {
 }
 
 type videoState struct {
-	mu        sync.Mutex
-	hwnd      uintptr
-	parent    uintptr
-	engine    *vlc.Engine
-	starting  bool
-	started   chan struct{}
-	startErr  error
-	bounds    native.Bounds
-	boundsSeq int
+	mu          sync.Mutex
+	hwnd        uintptr
+	parent      uintptr
+	engine      *vlc.Engine
+	starting    bool
+	started     chan struct{}
+	startErr    error
+	bounds      native.Bounds
+	boundsSeq   int
+	pauseToggle func()
 }
 
 var embedded = &videoState{}
@@ -110,7 +111,7 @@ func NativePlayer() native.Player {
 
 func (windowsPlayer) Available() bool { return vlc.Available() }
 
-func (windowsPlayer) Load(address string, start float64) error {
+func (windowsPlayer) Load(address string, start float64, multiplier int) error {
 	hwnd, err := embedded.ensure()
 	if err != nil {
 		return err
@@ -121,7 +122,7 @@ func (windowsPlayer) Load(address string, start float64) error {
 	if engine == nil {
 		return errors.New("VLC 播放器未初始化")
 	}
-	return engine.Play(hwnd, address, start)
+	return engine.Play(hwnd, address, start, multiplier)
 }
 
 func (windowsPlayer) Stop() error {
@@ -136,6 +137,12 @@ func (windowsPlayer) Stop() error {
 		procVShowWindow.Call(hwnd, swHideVideo)
 	}
 	return nil
+}
+
+func (windowsPlayer) SetPauseToggle(toggle func()) {
+	embedded.mu.Lock()
+	embedded.pauseToggle = toggle
+	embedded.mu.Unlock()
 }
 
 func (windowsPlayer) Pause(paused bool) error {
@@ -166,6 +173,13 @@ func (windowsPlayer) SetRate(rate float64) error {
 	return nil
 }
 
+func (windowsPlayer) Audio(action string, value int) (native.AudioState, error) {
+	if engine := embedded.engineValue(); engine != nil {
+		return engine.Audio(action, value)
+	}
+	return native.AudioState{}, errors.New("VLC 播放器未初始化")
+}
+
 func (windowsPlayer) Bounds(bounds native.Bounds) error {
 	embedded.mu.Lock()
 	// Requests can arrive out of order while the page scrolls; only the
@@ -192,9 +206,9 @@ func (windowsPlayer) State() native.State {
 	if engine == nil {
 		return native.State{Paused: true}
 	}
-	position, duration, paused, width, height, flags := engine.State()
+	position, duration, paused, width, height, flags, displayed := engine.State()
 	return native.State{Position: position, Duration: duration, Paused: paused, Width: width, Height: height,
-		BufferPercent: engine.BufferPercent(), Flags: flags}
+		BufferPercent: engine.BufferPercent(), Flags: flags, DisplayedFrames: displayed}
 }
 
 func (windowsPlayer) Close() {
@@ -342,9 +356,12 @@ func childProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		// Keep keyboard focus on the web page (Escape, space, F shortcuts).
 		return 3 // MA_NOACTIVATE
 	case 0x0201: // WM_LBUTTONDOWN
-		if engine := embedded.engineValue(); engine != nil {
-			_, _, paused, _, _, _ := engine.State()
-			engine.Pause(!paused)
+		embedded.mu.Lock()
+		toggle := embedded.pauseToggle
+		embedded.mu.Unlock()
+		// Never block the window message loop while positioning the surface.
+		if toggle != nil {
+			go toggle()
 		}
 		return 0
 	case 0x0113: // WM_TIMER

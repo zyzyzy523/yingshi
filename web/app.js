@@ -21,8 +21,11 @@ let searchState = null, detailRequest = 0, episodeRequest = 0, codecFallbackEpoc
 // Foreground fetches are aborted when superseded: a stale query would keep
 // one of the browser's few connections to the local server busy, so rapid
 // source switching used to wait for the previous source to finish.
-let listController = null, detailController = null, prefetchController = null;
-function cancelPrefetch() { prefetchController?.abort(); prefetchController = null; }
+let listController = null, detailController = null, prefetch = null;
+function cancelPrefetch() {
+  prefetch?.controller.abort();
+  prefetch=null;
+}
 let hlsEngine = '', msePreference = 0, browserDecodeTried = false;
 const browserVideo = $('video');
 let video = browserVideo, nativeController = null, nativeAvailable = null;
@@ -45,6 +48,9 @@ async function prepareNativePlayer(){
   $('mode').options[1].textContent='兼容播放';
   if(!nativeController)nativeController=new window.NativeVideoController({bridge:window.desktopApp.player,element:browserVideo,
     controls:desktopControls,viewport:$('videoViewport'),status,onError:(message,epoch)=>playbackFailed(epoch,message),
+    onVODPart:event=>{
+      if(desktopPlayback?.watch===event.watch)observeVODPart(playingEpoch,event.status===404,true);
+    },
     onFullscreen:syncDesktopFullscreen,
     fullscreen:value=>window.desktopApp.player.fullscreen(value)});
   return true;
@@ -64,7 +70,36 @@ for(const event of ['loadedmetadata','durationchange','timeupdate','seeking','se
 const seekPreview = new VideoSeekPreview(browserVideo,$('seekFrame'),active=>{
   if(!active && browserVideo.readyState>=2)showBrowserControls();
   setBuffering(active,'seek');
-});
+},()=>tryVideoPlay(playingEpoch));
+const audioSettings = new AudioSettings(browserVideo, () => ({
+  epoch:playingEpoch, playing:Boolean(playbackRecord && playbackRecord.kind!=='embed'),
+  native:nativeController?.active ? nativeController : null, hls, dash, systemHls:hlsEngine==='native'
+}));
+let bufferMultiplier=1;
+function dashBufferSettings(multiplier){
+  return {streaming:{buffer:{bufferTimeDefault:18*multiplier,bufferTimeAtTopQuality:30*multiplier,
+    bufferTimeAtTopQualityLongForm:60*multiplier}}};
+}
+function hlsBufferSettings(multiplier){
+  return {maxBufferLength:30*multiplier,maxMaxBufferLength:60*multiplier};
+}
+$('bufferMultiplier').onchange=async event=>{
+  const input=event.target;
+  input.disabled=true;
+  try{
+    const saved=await api('/api/buffer/settings',{multiplier:Number(input.value)});
+    bufferMultiplier=saved.multiplier;
+    $('bufferNotice').textContent='已保存，下次加载视频时生效。';
+    if(hls || dash){
+      if(hls)Object.assign(hls.config,hlsBufferSettings(bufferMultiplier));
+      if(dash)dash.updateSettings(dashBufferSettings(bufferMultiplier));
+      $('bufferNotice').textContent='已保存，当前视频已使用新的缓冲设置。';
+    }
+  }catch(error){
+    input.value=String(bufferMultiplier);
+    $('bufferNotice').textContent=error.message;
+  }finally{input.disabled=false;}
+};
 const fullscreenButton = $('browserFullscreen');
 const speedControls=document.querySelectorAll('select[data-speed]');
 const speeds=[0.5,0.75,1,1.25,1.5,1.75,2,2.5,3];
@@ -157,7 +192,8 @@ window.addEventListener('keydown',event=>{
     }
     if(event.code==='Space' && event.target.tagName!=='BUTTON'){
       event.preventDefault();
-      if(browserVideo.paused)tryVideoPlay(playingEpoch);else browserVideo.pause();
+      if(seekPreview.toggleWhileWaiting())desktopControls.render();
+      else if(browserVideo.paused)tryVideoPlay(playingEpoch);else browserVideo.pause();
       return;
     }
   }
@@ -230,7 +266,7 @@ async function openPlaybackSettings(){
   const record=playbackRecord || detailCard;
   settingsEditing={source:record?.source || '',video_id:record?.video_id || '',title:record?.title || ''};
   $('skipScope').options[0].disabled=!settingsEditing.video_id;$('skipScope').value=settingsEditing.video_id?'video':'global';
-  $('playbackSettingsDialog').showModal();$('playbackSettingsNotice').textContent='正在读取设置…';
+  $('playbackSettingsDialog').showModal();audioSettings.update();$('playbackSettingsNotice').textContent='正在读取设置…';
   $('playbackSettingsSummary').textContent=settingsEditing.title || '设置所有视频默认的片头片尾时长';
   try{
     const data=await api('/api/playback-settings/get',settingsEditing);
@@ -398,6 +434,7 @@ function writeSearchHistory(path,body){
   return searchHistoryWrite;
 }
 async function openSearchHistory(){
+  if(!$('searchHistoryPanel').hidden)return;
   $('searchHistoryPanel').hidden=false;const seq=++searchHistorySeq;
   try{await searchHistoryWrite;const data=await api('/api/search-history');if(seq===searchHistorySeq){recentSearches=data.items;renderSearchHistory();}}
   catch(error){if(seq===searchHistorySeq)$('searchHistoryNotice').textContent=error.message;}
@@ -410,6 +447,15 @@ function submitSearch(value){
 $('keyword').addEventListener('focus',openSearchHistory);
 $('keyword').addEventListener('click',openSearchHistory);
 $('keyword').addEventListener('keydown',event=>{if(event.key==='Escape')$('searchHistoryPanel').hidden=true;});
+$('keyword').addEventListener('input',()=>{$('searchHistoryPanel').hidden=true;});
+document.addEventListener('keydown',event=>{
+  if(event.isComposing || event.defaultPrevented || event.altKey || !$('playerSection').hidden || document.querySelector('dialog[open]'))return;
+  const shortcut=(event.metaKey || event.ctrlKey) && event.key.toLowerCase()==='k';
+  if(!shortcut && (event.key!=='/' || event.metaKey || event.ctrlKey || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName) || event.target.isContentEditable))return;
+  event.preventDefault();
+  closeCategoryPicker();closeSourcePicker();
+  $('keyword').focus();$('keyword').select();
+});
 $('clearSearchHistory').onclick=()=>writeSearchHistory('/api/search-history/clear',{});
 document.addEventListener?.('pointerdown',event=>{if(!$('searchBox').contains(event.target))$('searchHistoryPanel').hidden=true;});
 
@@ -498,6 +544,9 @@ async function init() {
   window.__yingshiToken = token;
   subscription=data.subscription || {enabled:false,url:'',last_success:0,error:''};
   mobileViewer=Boolean(data.mobile_viewer);
+  bufferMultiplier=data.buffer_multiplier || 1;
+  $('bufferMultiplier').value=String(bufferMultiplier);
+  $('bufferMultiplier').disabled=mobileViewer;
   appPlatform=data.platform || '';
   if(data.desktop && !mobileViewer && window.desktopApp?.updates)runUpdate('check');
   const localEnabled=desktopPlaybackEnabled() && data.desktop && ['darwin','windows'].includes(appPlatform);
@@ -527,6 +576,7 @@ function fillSourceOptions(preferred) {
   $('source').value = enabled.some(s => s.key === preferred) ? preferred : enabled[0]?.key || '';
 }
 function fillSources(preferred = source) {
+  pageCache.clear();
   fillSourceOptions(preferred);
   loadSource();
 }
@@ -556,7 +606,12 @@ $('sourceSearch').oninput=renderSourcePicker;
 $('sourceManage').onclick=()=>{closeSourcePicker();openSources();};
 $('sourcePanel').onkeydown=event=>{
   if(event.key==='Escape'){event.preventDefault();closeSourcePicker();$('sourceTrigger').focus();}
-  if(event.key==='ArrowDown' && event.target===$('sourceSearch')){event.preventDefault();$('sourceChoices').children[0]?.focus();}
+  const choices=[...$('sourceChoices').children],index=choices.indexOf(event.target);
+  if(event.key==='Enter' && event.target===$('sourceSearch') && !event.isComposing && choices.length===1){event.preventDefault();choices[0].click();}
+  if(choices.length && (event.key==='ArrowDown' || event.key==='ArrowUp')){
+    event.preventDefault();
+    choices[index<0?(event.key==='ArrowDown'?0:choices.length-1):(index+(event.key==='ArrowDown'?1:-1)+choices.length)%choices.length].focus();
+  }
 };
 document.addEventListener?.('click',event=>{
   if(!$('sourcePicker').contains(event.target))closeSourcePicker();
@@ -580,27 +635,54 @@ async function loadSource() {
 // requested in the background, so paging feels instant when the source is slow.
 const pageCache = new Map();
 function pageCacheKey(s, action, params, pg) { return [s, action, JSON.stringify(params || {}), pg].join('\0'); }
+function cachedPage(key){
+  const item=pageCache.get(key);
+  if(item && performance.now()-item.time<60000)return item.data;
+  pageCache.delete(key);
+}
+function cachePage(key,data){
+  if(!data.list?.length || data.msg)return;
+  pageCache.delete(key);
+  while(pageCache.size>=6)pageCache.delete(pageCache.keys().next().value);
+  pageCache.set(key,{data,time:performance.now()});
+}
 function prefetchPage(s, action, params, pg) {
   const key = pageCacheKey(s, action, params, pg);
-  if (pageCache.has(key)) return;
-  while (pageCache.size >= 4) pageCache.delete(pageCache.keys().next().value);
+  if (cachedPage(key) || prefetch?.key===key) return;
+  cancelPrefetch();
   const controller = new AbortController();
-  prefetchController = controller;
   const pending = api('/api/query', { source: s, action, params: { ...params, pg } }, controller.signal);
-  pageCache.set(key, pending);
-  pending.catch(() => { if (pageCache.get(key) === pending) pageCache.delete(key); });
+  prefetch={key,pending,controller};
+  pending.then(data=>{
+    if(prefetch?.pending===pending)cachePage(key,data);
+  }).catch(()=>{}).finally(()=>{if(prefetch?.pending===pending)prefetch=null;});
 }
-async function load() {
+function loadingCards(){
+  const list=$('list');
+  if(list.querySelector('.loading-card'))return;
+  list.replaceChildren(...Array.from({length:8},()=>{
+    const placeholder=el('div',undefined,'loading-card');
+    placeholder.setAttribute('aria-hidden','true');
+    return placeholder;
+  }));
+}
+async function load(refresh=false) {
   const seq = ++request, s = source;
+  detailController?.abort();
   listController?.abort();
-  const controller = listController = new AbortController();
+  const cacheKey = pageCacheKey(s,view.action,view.params,page);
+  if(refresh===true)pageCache.clear();
+  const next=refresh!==true && prefetch?.key===cacheKey?prefetch:null;
+  if(next)prefetch=null;else cancelPrefetch();
+  const controller = listController = next?.controller || new AbortController();
   searchState?.controller?.abort();
   const welcome=!source && view.action==='home';
   $('welcome').hidden=!welcome;
   $('welcomeText').textContent=mobileViewer?'请在电脑端添加片源，也可以直接播放视频链接。':cfg.sources.length?'暂时没有可用片源，请在片源管理中启用或添加。':'添加片源，或粘贴视频链接直接播放。';
   $('highlights').hidden=true;
   $('home').setAttribute('aria-current',view.action==='home'?'page':'false');
-  note('正在加载内容…'); $('list').replaceChildren();
+  note(''); $('list').replaceChildren();$('count').textContent='';
+  $('list').setAttribute('aria-busy',String(Boolean(source)));
   $('catalog').classList.toggle('catalog-home', view.action === 'home');
   $('listTitle').textContent = view.action === 'search' ? '搜索结果 · '+view.params.keyword : view.action === 'category' ? (classes.find(c => String(c.type_id) === String(view.params.tid))?.type_name || '分类内容') : '为你推荐';
   $('page').textContent = page;
@@ -612,12 +694,18 @@ async function load() {
     note('');
     return;
   }
+  const indicator=setTimeout(()=>{
+    if(seq!==request)return;
+    note('正在加载 '+sourceName()+'…');loadingCards();
+  },180);
   try {
-    const cacheKey = pageCacheKey(s, view.action, view.params, page);
-    const prefetched = pageCache.get(cacheKey);
-    if (prefetched) pageCache.delete(cacheKey);
-    const data = await (prefetched || api('/api/query', {source:s, action:view.action, params:{...view.params, pg:page}}, controller.signal));
+    const query=()=>api('/api/query', {source:s, action:view.action, params:{...view.params, pg:page}}, controller.signal);
+    const data = await (cachedPage(cacheKey) || (next?next.pending.catch(error=>{
+      if(controller.signal.aborted)throw error;
+      return query();
+    }):query()));
     if (seq !== request) return;
+    if(view.action==='category')cachePage(cacheKey,data);
     if (data.class) {
       // Keep the category bar consistent with the content being shown: a
       // category reply may carry a different class list than the one the user
@@ -632,7 +720,7 @@ async function load() {
     // Sources with categories but no homepage use their first category as recommendations.
     if (view.action === 'home' && !items.length && !message && classes.length) {
       try {
-        paging = await api('/api/query', {source:s, action:'category', params:{tid:String(classes[0].type_id), pg:1}});
+        paging = await api('/api/query', {source:s, action:'category', params:{tid:String(classes[0].type_id), pg:1}},controller.signal);
         if (seq !== request) return;
         items = paging.list || []; message = paging.msg || '';
       } catch (e) { message = e.message; }
@@ -647,6 +735,10 @@ async function load() {
   } catch (e) {
     if (seq !== request || controller.signal.aborted || e.name === 'AbortError') return;
     note(e.message); renderCards([]);
+    $('prev').disabled=page<=1;
+  } finally {
+    clearTimeout(indicator);
+    if(seq===request)$('list').setAttribute('aria-busy','false');
   }
 }
 function isSearchable(s) {
@@ -663,7 +755,7 @@ async function searchAll(seq) {
     // keeps the other sources' results on screen.
     const filtered=Boolean(selected) && source.key!==selected;
     const skip=lastPage<page || filtered;
-    return {source,items:filtered&&prev?prev.items:[],status:skip?'done':'pending',
+    return {source,items:filtered&&prev?prev.items:[],status:skip?(filtered && prev?.error?'error':'done'):'pending',
       more:filtered&&prev?prev.more:false,error:filtered&&prev?prev.error:'',lastPage:skip?lastPage:undefined};
   })};
   const pending=new Map(state.slots.filter(slot=>slot.status==='pending').map(slot=>[slot.source.key,slot]));
@@ -732,7 +824,10 @@ async function searchAll(seq) {
 
 function renderSearchResults(state) {
   if(state!==searchState || state.seq!==request)return;
-  const all=state.results,visible=state.filter?(state.slots.find(s=>s.source.key===state.filter)?.items || []):all;
+  const selected=state.slots.find(s=>s.source.key===state.filter);
+  const all=state.results,visible=selected?selected.items:all;
+  const waiting=selected?selected.status==='pending':state.done<state.slots.length;
+  $('list').setAttribute('aria-busy',String(waiting && !visible.length));
   $('count').textContent=all.length+' 条结果 · '+state.slots.filter(s=>s.items.length).length+' 个来源';
   if(!state.chips){
     state.chips=['',...state.slots.map(s=>s.source.key)].map(key=>{
@@ -748,6 +843,8 @@ function renderSearchResults(state) {
     if(button.textContent!==label)button.textContent=label;
     button.classList.toggle('active',state.filter===(slot?.source.key || ''));
     button.classList.toggle('pending',pending);
+    button.setAttribute('aria-pressed',String(button.classList.contains('active')));
+    button.title=slot?.error || label;
   });
   // Keep the first posters in place as slower sources finish. Avoid
   // allocating a new grid and restarting image loads for each response.
@@ -755,11 +852,13 @@ function renderSearchResults(state) {
     if(visible.length>state.rendered)renderCards(visible.slice(state.rendered),true);
   }else renderCards(visible);
   state.displayed=state.filter;state.rendered=visible.length;
-  const failed=state.slots.filter(s=>s.status==='error');
-  const progress=state.done<state.slots.length?'正在搜索 '+state.done+'/'+state.slots.length+' 个站源，结果会陆续出现。':'已搜索 '+state.slots.length+' 个站源。';
-  note((state.slots.length?progress:'没有参与搜索的站源，请在源管理中开启「参与全站搜索」。')+(failed.length?' '+failed.length+' 个源未正常返回：'+failed.map(s=>(s.source.name || s.source.key)+'（'+s.error+'）').join('；'):''));
+  const failed=state.slots.filter(s=>s.status==='error').length;
+  const progress=state.done<state.slots.length?'正在搜索 · '+state.done+' / '+state.slots.length+' 个片源':'';
+  const message=!state.slots.length?'没有参与搜索的站源，请在源管理中开启「参与全站搜索」。':
+    selected?.error || [progress,failed?failed+' 个片源未正常返回，点击对应片源查看详情。':''].filter(Boolean).join(' · ');
+  if(!detailController)note(message);
   $('prev').disabled=state.page<=1;
-  $('next').disabled=state.done<state.slots.length || !state.slots.some(s=>s.more);
+  $('next').disabled=waiting || !(selected?selected.more:state.slots.some(s=>s.more));
 }
 function renderCategories() {
   const channels=$('categories'), hadFocus=channels.contains(document.activeElement);
@@ -851,16 +950,21 @@ function validImage(url) { return /^(?:https?:\/\/|\/)/i.test(url || ''); }
 function coverUrl(url,key=source){return '/api/image?source='+encodeURIComponent(key || '')+'&url='+encodeURIComponent(url || '');}
 function renderCards(items,append=false) {
   if (!items.length) {
+    if($('list').getAttribute('aria-busy')==='true' && view.action==='search'){loadingCards();return;}
     const blank = el('div',undefined,'empty-state');
-    const pending=view.action==='search' && searchState && searchState.done<searchState.slots.length;
     const noSource = !source && view.action === 'home';
     const symbol = el('span', '▷', 'empty-symbol');
     symbol.setAttribute('aria-hidden', 'true');
     blank.append(symbol);
-    blank.append(el('strong', pending ? '正在搜索站源…' : view.action === 'search' ? '此页没有找到相关影片' : noSource ? '片库尚未连接' : '还没有加载到影片'));
-    if (!mobileViewer && !pending) {
-      const button = el('button', noSource ? '打开源管理' : '检查站源');
-      button.onclick = openSources;
+    blank.append(el('strong',view.action === 'search' ? '此页没有找到相关影片' : noSource ? '片库尚未连接' : '还没有加载到影片'));
+    if(view.action==='search' && searchState?.filter && searchState.results.length){
+      const all=el('button','查看全部来源');
+      all.onclick=()=>searchState.chips[0].click();
+      blank.append(all);
+    }
+    if (!noSource || !mobileViewer) {
+      const button = el('button', noSource ? '打开源管理' : '重新加载');
+      button.onclick = noSource?openSources:()=>load(true);
       blank.append(button);
     }
     $('list').replaceChildren(blank);
@@ -870,13 +974,14 @@ function renderCards(items,append=false) {
   for(const x of items){
     const b = el('button',undefined,'card'); const poster = el('div',undefined,'poster');
     if (validImage(x.vod_pic)) {
-      const img = el('img'); img.src=coverUrl(x.vod_pic,x._sourceKey || source); img.loading='lazy'; img.alt=x.vod_name || ''; img.onerror=()=>{img.remove();poster.classList.add('missing-cover');}; poster.append(img);
+      const img = el('img'); img.loading='lazy';img.decoding='async';img.alt=''; img.onerror=()=>{img.remove();poster.classList.add('missing-cover');};img.src=coverUrl(x.vod_pic,x._sourceKey || source);poster.append(img);
     }
     poster.append(el('span',x.vod_remarks || x.vod_year || '精选推荐','poster-caption'));
     if (/4k|2160|蓝光/i.test(x.vod_remarks || '')) poster.append(el('span','超清','poster-badge'));
     b.append(poster,el('strong',x.vod_name || '未命名'),el('span',x.vod_actor || [x.vod_year,x.vod_area,x.type_name].filter(Boolean).join(' · ') || '点击查看详情','card-subtitle'));
     if(x._sourceName)b.append(el('span',x._sourceName,'card-source'));
-    b.onclick=()=>openDetail(x); cards.append(b);
+    b.title=x.vod_name || '';
+    b.onclick=()=>openDetail(x,b); cards.append(b);
   }
   if(append)$('list').append(cards);else $('list').replaceChildren(cards);
 }
@@ -892,12 +997,14 @@ $('startEpisode').onclick=()=>{
   const line=lines[Number($('line').value)],entry=line?.episodes[0];
   if(entry){selectEpisode(line,entry);resolveEpisode(line,entry);}
 };
-async function openDetail(card) {
+async function openDetail(card,button) {
+  if(button?.getAttribute('aria-busy')==='true')return;
   cancelRouteRetry();episodeRequest++;
   cancelPrefetch();
   const s=card._sourceKey || source, detailSeq=++detailRequest, context=request;
   detailController?.abort();
   const controller = detailController = new AbortController();
+  button?.setAttribute('aria-busy','true');
   note('正在加载 '+(card._sourceName || sourceName())+' 的详情…');
   try {
     const d=await api('/api/query',{source:s,action:'detail',params:{id:String(card.vod_id)}},controller.signal);
@@ -923,8 +1030,13 @@ async function openDetail(card) {
     status(lines[0]?.episodes.length?'选择线路和集数，即可开始观看':'这条线路暂无可播放的集数');
     showPlayer();return true;
   } catch(e) { if(!controller.signal.aborted && detailSeq===detailRequest && context===request)note(e.message); }
+  finally {
+    button?.removeAttribute('aria-busy');
+    if(detailController===controller)detailController=null;
+  }
 }
 function selectEpisode(line,entry){
+  $('resumeLine').hidden=true;
   episode=entry;episodePage=Math.floor(line.episodes.indexOf(entry)/EPISODES_PER_PAGE);
   renderEpisodes();
 }
@@ -959,6 +1071,7 @@ function renderEpisodes() {
 let cancelMediaInit=null,routeAttempt=null;
 function clearRouteTimer(state=routeAttempt){if(state){clearTimeout(state.timer);state.timer=null;}}
 function cancelRouteRetry(){
+  clearMissingParts();
   const previous=routeAttempt;routeAttempt=null;
   if(previous){clearRouteTimer(previous);previous.controller?.abort();}
 }
@@ -980,12 +1093,15 @@ function episodeNumber(name){
 function matchingEpisode(state,line){
   const normalize=name=>String(name || '').normalize('NFKC').toLowerCase().replace(/\s+/g,'');
   const extra=/预告|花絮|解说|片段|试看|彩蛋|trailer|preview/i;
-  const candidates=extra.test(state.target.name)?line.episodes:line.episodes.filter(e=>!extra.test(e.name));
+  const language=name=>normalize(name).replace(/普通话/g,'国语').match(/国语|粤语|英语|日语|韩语|原声|原音/g)?.join() || '';
+  const wanted=language(state.target.name) || language(state.origin.flag);
+  const candidates=line.episodes.filter(e=>extra.test(state.target.name)===extra.test(e.name) &&
+    (language(e.name) || language(line.flag))===wanted);
   const name=normalize(state.target.name),exact=candidates.filter(e=>normalize(e.name)===name);
   if(name && exact.length===1)return exact[0];
   const number=episodeNumber(state.target.name);
   if(number!==null){const numbered=candidates.filter(e=>episodeNumber(e.name)===number);return numbered.length===1?numbered[0]:null;}
-  return state.origin.episodes.length===1 && line.episodes.length===1 && episodeNumber(line.episodes[0].name)===null &&
+  return state.origin.episodes.length===1 && line.episodes.length===1 && candidates.length===1 && episodeNumber(line.episodes[0].name)===null &&
     !extra.test(state.target.name) && !extra.test(line.episodes[0].name)?line.episodes[0]:null;
 }
 function armRouteStartup(epoch){
@@ -1013,12 +1129,11 @@ function clearPlaybackStartup(epoch){
     clearRouteTimer();routeAttempt.stage='playing';
   }
 }
-async function retryRoute(state,message,selection=state?.selection){
+async function retryRoute(state,message,selection=state?.selection,missingPart=false){
   if(!currentRoute(state,selection) || state.switching || state.finished)return;
   state.switching=true;clearRouteTimer(state);state.controller?.abort();
   if(playbackRecord?.started && Number.isFinite(video.duration) && video.duration>0)
-    state.resume=Math.max(0,video.currentTime || 0);
-  state.errors.push({flag:state.line.flag,message});
+    state.resume=Math.max(0,video.previewTime ?? video.currentTime ?? 0);
   const index=lines.indexOf(state.line);let next=null,entry=null;
   for(let step=1;step<=lines.length;step++){
     const candidate=lines[(index+step)%lines.length];
@@ -1026,6 +1141,11 @@ async function retryRoute(state,message,selection=state?.selection){
     const matched=matchingEpisode(state,candidate);
     if(matched){next=candidate;entry=matched;break;}
   }
+  if(!next && missingPart && state.tried.size===1 && !state.refreshed){
+    state.refreshed=true;
+    return resolveEpisode(state.line,state.entry,null,state);
+  }
+  state.errors.push({flag:state.line.flag,message});
   if(!next){
     state.finished=true;
     await stop({preserveRoute:true});
@@ -1039,6 +1159,38 @@ async function retryRoute(state,message,selection=state?.selection){
   $('line').value=String(lines.indexOf(next));selectEpisode(next,entry);
   return resolveEpisode(next,entry,null,state);
 }
+function watchVOD(url){
+  if(!nativeController || !desktopPlayback || !currentRoute(routeAttempt) || !url.startsWith('/media/'))return url;
+  desktopPlayback.watch=(crypto.getRandomValues(new Uint32Array(1))[0]>>>1) || 1;
+  return url+'?hlsWatch='+desktopPlayback.watch;
+}
+function clearMissingParts(){
+  clearTimeout(routeAttempt?.missing?.timer);
+  if(routeAttempt)routeAttempt.missing=null;
+}
+function observeVODPart(epoch,missing,confirmed=false){
+  const state=routeAttempt;
+  if(epoch!==playingEpoch || !currentRoute(state) || state.epoch!==epoch || state.finished || state.switching)return;
+  if(!missing){clearMissingParts();return;}
+  const failure=state.missing ??= {count:0,position:video.currentTime};
+  failure.count++;
+  if((failure.count<2 && !confirmed) || failure.timer)return;
+  // A prefetch may fail minutes before playback reaches that part. Let
+  // buffered playback continue, and respect a user pause or a hidden page.
+  const check=()=>{
+    if(!currentRoute(state) || epoch!==playingEpoch || state.missing!==failure)return;
+    const paused=seekPreview.holding?!seekPreview.resumeWhenReady:video.paused;
+    if(playbackRecord?.started && !video.ended && !(nativeController?.active && nativeController.ended) &&
+        (document.hidden || paused || Math.abs(video.currentTime-failure.position)>.1)){
+      failure.position=video.currentTime;
+      failure.timer=setTimeout(check,1500);
+      return;
+    }
+    retryRoute(state,'当前线路的视频分片不存在（HTTP 404）',state.selection,true)
+      .catch(error=>{if(currentRoute(state))status('自动切换路线失败：'+error.message);});
+  };
+  failure.timer=setTimeout(check,playbackRecord?.started?1500:300);
+}
 function codecLabel(codec){return codec==='hevc'?'H.265':'H.264';}
 function browserSupportsHevc(){
   return [window.MediaSource,window.ManagedMediaSource].some(mse=>
@@ -1047,6 +1199,8 @@ function browserSupportsHevc(){
 }
 function playbackFailed(epoch,message){
   if(epoch!==playingEpoch)return;
+  if(currentRoute(routeAttempt) && routeAttempt.epoch===epoch && routeAttempt.missing?.timer)
+    return retryRoute(routeAttempt,'当前线路的视频分片不存在（HTTP 404）',routeAttempt.selection,true);
   seekPreview.reset();
   setBuffering(false);
   if(playbackRecord?.kind==='local'){
@@ -1100,7 +1254,7 @@ async function resolveEpisode(line,e,saved=null,retry=null) {
     setBuffering(true,'startup');
     state.epoch=playingEpoch;state.stage='resolving';state.controller=new AbortController();
     state.timer=setTimeout(()=>{if(currentRoute(state,selection))retryRoute(state,'地址解析超时',selection).catch(()=>{});},30000);
-    status((state.tried.size>1?'正在自动切换至 ':'正在解析 ')+line.flag+' · '+e.name+'…');
+    status((state.tried.size>1?'正在自动切换至 ':state.refreshed?'正在重新获取播放地址 · ':'正在解析 ')+line.flag+' · '+e.name+'…');
     const result=await api('/api/query',{source:line.source,action:'play',params:{flag:line.flag,id:e.id}},state.controller.signal);
     if(!currentRoute(state,selection) || state.switching)return;
     clearRouteTimer(state);
@@ -1122,6 +1276,8 @@ async function resolveEpisode(line,e,saved=null,retry=null) {
   }catch(err){if(currentRoute(state,selection))await retryRoute(state,phase+'失败：'+err.message,selection);}
 }
 async function stop({preserveRoute=false,preserveFullscreen=false}={}) {
+  clearMissingParts();
+  $('resumeLine').hidden=true;
   if(!preserveRoute){cancelRouteRetry();episodeRequest++;}
   const saved=saveHistory();playbackRecord=null;pendingResume=null;
   desktopPlayback=null;
@@ -1131,7 +1287,7 @@ async function stop({preserveRoute=false,preserveFullscreen=false}={}) {
   renderDownload();
   clearTimeout(directStartupTimer);directStartupTimer=null;
   const epoch=++playingEpoch; $('resumePlayback').hidden=true;
-  seekPreview.reset();
+  seekPreview.reset();audioSettings.reset();
   hideEpisodeTooltip();introSkipped=false;outroSkipped=false;skipBoundsWarned=false;playbackLive=null;
   clearTimeout(jobHeartbeat);jobHeartbeat=null;
   clearTimeout(pictureTimer);pictureTimer=null;
@@ -1205,7 +1361,7 @@ async function startMode(record=playbackRecord,resumeAt=pendingResume ?? (video.
     if(!local)pendingResume=null;
     video=nativeController.media;
     nativeController.fullscreenActive=desktopFullscreen;
-    const loading=nativeController.load(original,local?0:resumeAt,epoch);
+    const loading=nativeController.load(watchVOD(original),local?0:resumeAt,epoch);
     syncDesktopFullscreen(desktopFullscreen);
     setBuffering(true,'startup');
     await loading;
@@ -1293,7 +1449,7 @@ async function attach(url,isHls,epoch=playingEpoch){
   if(desktopPlayback?.engine==='browser' && appPlatform==='darwin'){
     browserVideo.controls=false;
     desktopControls.show(browserVideo,{
-      play:()=>tryVideoPlay(epoch),fullscreen:()=>toggleBrowserFullscreen(),expanded:desktopFullscreen
+      play:()=>tryVideoPlay(epoch),fullscreen:()=>toggleBrowserFullscreen(),expanded:desktopFullscreen,seekPreview
     });
     syncDesktopFullscreen(desktopFullscreen);
   }
@@ -1311,12 +1467,13 @@ async function attach(url,isHls,epoch=playingEpoch){
   // Remux these streams in hls.js and let the system decode the resulting fMP4.
   const macHls=isHls && appPlatform==='darwin' && desktopPlayback?.engine==='browser' &&
     !desktopPlayback.codec && browserSupportsHevc();
-  const safariNative=!macHls && video.canPlayType('application/vnd.apple.mpegurl') && msePreference!==1 &&
+  const safariNative=!macHls && bufferMultiplier===1 && video.canPlayType('application/vnd.apple.mpegurl') && msePreference!==1 &&
     (appPlatform==='darwin' && desktopShell || /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|Android/.test(navigator.userAgent));
   hlsEngine=!isHls?'':!safariNative && window.Hls?.isSupported() && msePreference!==2?'mse':'native';
   if(!isHls && sniffedContainer==='dash'){
     if(!window.dashjs)throw Error('DASH 播放组件未加载，请重新打开应用');
     const instance=window.dashjs.MediaPlayer().create();dash=instance;
+    instance.updateSettings(dashBufferSettings(bufferMultiplier));
     await new Promise((resolve,reject)=>{
       let ready=false;
       const finish=()=>{clearTimeout(timer);if(cancelMediaInit===cancel)cancelMediaInit=null;ready=true;};
@@ -1343,11 +1500,13 @@ async function attach(url,isHls,epoch=playingEpoch){
       try{instance.initialize(video,url,false,pendingResume ?? undefined);}catch(error){finish();reject(error);}
     });
   }else if(hlsEngine==='mse'){
-    const instance=new Hls({progressive:macHls,maxBufferLength:30,maxMaxBufferLength:60,enableWorker:true,startPosition:pendingResume ?? -1,
+    const instance=new Hls({progressive:macHls,...hlsBufferSettings(bufferMultiplier),enableWorker:true,startPosition:pendingResume ?? -1,
       fragLoadingTimeOut:90000,
       fragLoadPolicy:{default:{maxTimeToFirstByteMs:60000,maxLoadTimeMs:90000,
         timeoutRetry:{maxNumRetry:2,retryDelayMs:1000,maxRetryDelayMs:4000},
-        errorRetry:{maxNumRetry:3,retryDelayMs:1000,maxRetryDelayMs:4000}}}});hls=instance;
+        errorRetry:{maxNumRetry:3,retryDelayMs:1000,maxRetryDelayMs:4000,
+          shouldRetry:(_,count,timeout,response,defaultRetry)=>
+            response?.code===404 && playbackLive===false && !job && currentRoute(routeAttempt)?count<1:defaultRetry}}}});hls=instance;
     await new Promise((resolve,reject)=>{
       let ready=false;
       const finish=()=>{clearTimeout(timer);if(cancelMediaInit===cancel)cancelMediaInit=null;ready=true;};
@@ -1363,15 +1522,28 @@ async function attach(url,isHls,epoch=playingEpoch){
       });
       // Rapid seeking aborts fragment requests; hls.js reports those as
       // fatal errors. Recover a few times before giving up on the route.
-      let networkRecoveries=0, mediaRecoveries=0;
+      let networkRecoveries=0, mediaRecoveries=0, retryNotice='';
+      instance.on(Hls.Events.FRAG_LOADED,(_,data)=>{
+        if(epoch!==playingEpoch || instance!==hls || data.frag?.type!=='main')return;
+        observeVODPart(epoch,false);
+        if(retryNotice && $('status').textContent===retryNotice)
+          status(playbackRecord?.started?playbackLabel():'正在加载视频…');
+        retryNotice='';
+      });
       instance.on(Hls.Events.ERROR,(_,data)=>{
-        if(epoch!==playingEpoch)return;
+        if(epoch!==playingEpoch || instance!==hls)return;
         if(['bufferAddCodecError','bufferIncompatibleCodecsError','manifestIncompatibleCodecsError'].includes(data.details)){
           if(!ready)cancel();
           recoverCodec(epoch,data.details);return;
         }
+        if(data.details==='fragLoadError' && data.frag?.type==='main' && data.response?.code===404 &&
+            playbackLive===false && !job && currentRoute(routeAttempt)){
+          observeVODPart(epoch,true,data.fatal);
+          if(!playbackRecord?.started || video.readyState<3)status(retryNotice='视频分片暂时不可用（HTTP 404），正在重试…');
+          return;
+        }
         if(!data.fatal){
-          if(data.type==='networkError')status('视频分片正在重试：'+data.details+(data.response?.code?' · HTTP '+data.response.code:''));
+          if(data.type==='networkError')status(retryNotice='视频分片正在重试：'+data.details+(data.response?.code?' · HTTP '+data.response.code:''));
           return;
         }
         if(data.type===Hls.ErrorTypes.NETWORK_ERROR && networkRecoveries<3){
@@ -1408,7 +1580,9 @@ async function attach(url,isHls,epoch=playingEpoch){
       const timer=setTimeout(()=>{cleanup();reject(Error('媒体加载超时，请重新选集或切换兼容模式'));},30000);
       cancelMediaInit=cancel;
       video.addEventListener('loadedmetadata',loaded);video.addEventListener('error',failed);
-      video.src=url;video.load();
+      video.preload=bufferMultiplier>1?'auto':'metadata';
+      video.src=isHls?watchVOD(url):bufferMultiplier>1 && url.startsWith('/media/') ? url+'?readAhead='+bufferMultiplier : url;
+      video.load();
     });
   }
 }
@@ -1454,7 +1628,11 @@ video.addEventListener('playing',()=>{
   if(nativeController?.active && playbackSpeed!==1)applySpeed();
   if(desktopPlayback?.engine!=='browser' || pictureSeen)clearPlaybackStartup(playingEpoch);
   resumeProgress();
-  if(playbackRecord){playbackRecord.started=true;saveHistory();}
+  if(playbackRecord){
+    const first=!playbackRecord.started;
+    playbackRecord.started=true;saveHistory();
+    if(first && playbackRecord.kind==='source' && routeAttempt?.line!==lines[Number($('line').value)])updateLineResume();
+  }
   watchPicture(playingEpoch);$('resumePlayback').hidden=true;
   status((currentRoute(routeAttempt) && routeAttempt.tried.size>1?'已自动切换至 '+routeAttempt.line.flag+' · ':'')+playbackLabel());
   applySkips();
@@ -1465,19 +1643,24 @@ video.addEventListener('timeupdate',()=>applySkips());video.addEventListener('en
 for(const event of ['pause','seeked','ended'])video.addEventListener(event,()=>saveHistory());
 for(const event of ['loadedmetadata','durationchange'])video.addEventListener(event,()=>{resumeProgress();applySkips();});
 document.addEventListener?.('visibilitychange',()=>{if(document.visibilityState==='hidden')saveHistory(true);});
+let nativeSeekTimer;
 function setBuffering(active,reason='buffer'){
+  clearTimeout(nativeSeekTimer);
   const native=Boolean(nativeController?.active);
+  const seekOverlay=active && reason==='seek';
+  const wasSeeking=videoViewport.dataset.loading==='seek';
   if(active){
     videoViewport.dataset.loading=reason;
-    $('bufferingText').textContent=reason==='seek'?'正在跳转…':'缓冲中…';
+    $('bufferingText').textContent=reason==='seek'?'跳转加载中…':'缓冲中…';
     if(reason==='startup')browserVideo.controls=false;
   }else delete videoViewport.dataset.loading;
   $('buffering').hidden=!active || native;
-  // The native video surface is an OS window above the page, so the
-  // controls bar carries its own indicator.
+  // The OS video surface stays visible. macOS draws a spinner above it,
+  // and Windows uses the control bar below its child window.
+  if(native && wasSeeking!==seekOverlay)nativeController.syncBounds();
   const badge=$('nativeBuffering');
-  badge.textContent=reason==='seek'?'⟳ 正在跳转…':'⟳ 缓冲中…';
-  badge.hidden=!active || !native;
+  badge.textContent=seekOverlay?'跳转加载中…':'缓冲中…';
+  badge.hidden=!active || !native || (seekOverlay && appPlatform==='darwin');
 }
 browserVideo.addEventListener('waiting',()=>{
   if($('playerSection').hidden || (!playbackRecord && !routeAttempt) || seekPreview.pending)return;
@@ -1487,12 +1670,16 @@ browserVideo.addEventListener('waiting',()=>{
   setBuffering(true);
 });
 browserVideo.addEventListener('seeking',()=>{
-  if(nativeController?.active)setBuffering(true,'seek');
+  if(!nativeController?.active)return;
+  clearTimeout(nativeSeekTimer);
+  nativeSeekTimer=setTimeout(()=>{
+    if(nativeController?.active && video.seeking)setBuffering(true,'seek');
+  },220);
 });
 for(const event of ['playing','timeupdate','seeked','pause','ended','error']){
   browserVideo.addEventListener(event,()=>{
     if(nativeController?.active){
-      if(!video.seeking && (!nativeController.state.buffering || event==='ended' || event==='error'))setBuffering(false);
+      if(event==='ended' || event==='error' || (!video.seeking && !nativeController.state.buffering))setBuffering(false);
     }else if(event==='ended'){
       seekPreview.endPlayback();
       setBuffering(false);
@@ -1515,8 +1702,33 @@ function downloadProgress(item){
   return (item.done/1048576).toFixed(1)+' MB';
 }
 function runningDownloadText(item){
+  if(item.pausing)return '正在保存进度…';
   if(item.verify_total>0)return '正在校验 '+Math.floor(item.verified/item.verify_total*100)+'%';
   return (item.retrying?'正在重连 ':'正在下载 ')+downloadProgress(item);
+}
+function transferSize(bytes){
+  const unit=bytes>=1073741824?3:bytes>=1048576?2:bytes>=1024?1:0;
+  return (bytes/1024**unit).toFixed(unit===3?2:unit?1:0)+' '+['B','KB','MB','GB'][unit];
+}
+// Estimate from completed bytes or segments, never from the size of a
+// preallocated file. Drop stale samples after sleep, verification or a retry.
+function sampleDownloads(items,now=performance.now()){
+  const previous=new Map(downloads.map(item=>[item.id,item]));
+  for(const item of items){
+    if(item.state!=='running' || item.pausing || item.retrying || item.verify_total>0)continue;
+    const old=previous.get(item.id);
+    const samples=item.samples=old?.segments===item.segments && item.done>=old.done?
+      (old.samples || []).filter(s=>now-s.at<10000):[];
+    if(!samples.length || now-samples.at(-1).at>=500)samples.push({at:now,done:item.done});
+    const first=samples[0],elapsed=(now-first.at)/1000;
+    if(elapsed<.8 || item.done===first.done)continue;
+    const rate=(item.done-first.done)/elapsed;
+    item.speed=item.segments?rate.toFixed(1)+' 分片/秒':transferSize(rate)+'/秒';
+    if(elapsed>=3 && item.total>item.done){
+      const seconds=Math.ceil((item.total-item.done)/rate);
+      item.speed+=' · 预计剩余 '+clockTime(seconds);
+    }
+  }
 }
 function renderDownload(){
   const button=$('downloadVideo'),info=$('downloadInfo');
@@ -1549,9 +1761,11 @@ function renderJobs(){
   }
   // Keep cancel buttons mounted while polling so focus and clicks survive updates.
   if(list.firstElementChild?.tagName==='P')list.replaceChildren();
+  const existing=new Map([...list.children].map(row=>[row.dataset.id,row]));
   downloads.forEach((item,i)=>{
-    let row=list.children[i];
-    if(row?.dataset.id!==item.id){
+    let row=existing.get(item.id);
+    existing.delete(item.id);
+    if(!row){
       row=el('article');
       row.dataset.id=item.id;
       const detail=el('div'),progress=el('progress');
@@ -1560,8 +1774,8 @@ function renderJobs(){
       const actions=el('div',undefined,'download-actions');
       actions.append(el('button'),el('button','放弃'),el('button','删除记录'));
       row.append(detail,actions);
-      list.insertBefore(row,list.children[i]||null);
     }
+    if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);
     const progress=row.querySelector('progress'),[action,discard,remove]=row.querySelectorAll('button');
     const running=item.state==='running',done=item.state==='done';
     progress.hidden=!running && !item.resumable;
@@ -1570,36 +1784,39 @@ function renderJobs(){
     if(verifying){progress.max=item.verify_total;progress.value=item.verified;}
     else if(item.total>0){progress.max=item.total;progress.value=item.done;}
     else progress.removeAttribute('value');
-    const units=item.segments?' · '+item.done+' / '+item.total+' 个分片':'';
+    const units=item.segments?' · '+item.done+' / '+item.total+' 个分片':
+      item.total>0?' · '+transferSize(item.done)+' / '+transferSize(item.total):'';
     const saved=item.resumable && item.done?' · 已保留 '+downloadProgress(item)+units:'';
-    row.querySelector('small').textContent=running?runningDownloadText(item)+units+(verifying?' · 已下载 '+downloadProgress(item):''):
+    row.querySelector('small').textContent=running?runningDownloadText(item)+units+(verifying?' · 已下载 '+downloadProgress(item):'')+(item.speed?' · '+item.speed:''):
       done?'已保存 · '+item.path:item.state==='paused'?(item.message || '已暂停')+saved:
       item.state==='error'?item.message+saved:'已取消';
     row.classList.toggle('error',item.state==='error');
-    action.textContent=running?'取消':done?'打开目录':item.resumable?'继续下载':'重试';
-    action.disabled=startingDownloads.has(item.id) || startingDownloads.has(item.media);
+    action.textContent=running?'暂停':done?'打开目录':item.resumable?'继续下载':'重试';
+    action.disabled=item.pausing || startingDownloads.has(item.id) || startingDownloads.has(item.media);
     action.onclick=async()=>{
       if(done)return $('openFolder').click();
       if(!running)return startDownload(item.media,item.title,{id:item.id});
-      await updateDownload(item.id,'cancel');
+      await updateDownload(item.id,'pause');
     };
-    discard.hidden=!item.resumable;
+    discard.hidden=!running && !item.resumable;
+    discard.textContent=running?'取消下载':'放弃';
     remove.hidden=running;
     discard.disabled=remove.disabled=action.disabled;
     discard.onclick=()=>confirmDownloadRemoval(item,'cancel');
     remove.onclick=()=>confirmDownloadRemoval(item,'delete');
   });
-  while(list.children.length>downloads.length)list.lastElementChild.remove();
+  for(const row of existing.values())row.remove();
 }
 function confirmDownloadRemoval(item,action){
   const dialog=$('discardDownloadDialog'), discard=action==='cancel';
-  $('discardDownloadTitle').textContent=discard?'放弃下载？':'删除下载记录？';
+  const running=item.state==='running';
+  $('discardDownloadTitle').textContent=running?'取消下载？':discard?'放弃下载？':'删除下载记录？';
   const message=discard?'将同时删除已下载的部分。':
     item.resumable?'已下载的部分会保留在磁盘上，删除记录后无法继续此任务。':
     item.state==='done'?'已保存的视频会保留在磁盘上。':'';
-  $('discardDownloadText').textContent='将删除「'+item.title+'」的下载记录。'+message;
+  $('discardDownloadText').textContent=running?'将删除「'+item.title+'」已下载的部分。如需保留进度，请选择暂停。':'将删除「'+item.title+'」的下载记录。'+message;
   const confirmButton=$('confirmDiscardDownload');
-  confirmButton.textContent=discard?'确认放弃':'确认删除';
+  confirmButton.textContent=running?'确认取消下载':discard?'确认放弃':'确认删除';
   confirmButton.onclick=()=>{
     dialog.close();
     const current=downloads.find(task=>task.id===item.id);
@@ -1625,6 +1842,7 @@ async function refreshDownloads(){
   try{
     const result=await api('/api/download');
     if(seq!==downloadSeq)return;
+    sampleDownloads(result.items);
     downloads=result.items;
     $('downloadPath').textContent=result.directory;
     renderDownload();renderJobs();
@@ -1661,8 +1879,8 @@ $('downloadVideo').onclick=()=>{
 };
 $('playerDownloads').onclick=$('downloadsOpen').onclick=()=>{
   $('downloadNotice').textContent='';
-  $('downloadList').replaceChildren();
   $('downloadsDialog').showModal();
+  renderJobs();
   refreshDownloads();
 };
 window.addEventListener('focus',()=>{
@@ -2059,8 +2277,36 @@ $('backBrowse').onclick=browse;
 $('searchForm').onsubmit=e=>{e.preventDefault();submitSearch($('keyword').value);};
 $('prev').onclick=()=>{if(page>1){page--;load();$('catalog').scrollIntoView({behavior:'smooth'});}};
 $('next').onclick=()=>{page++;load();$('catalog').scrollIntoView({behavior:'smooth'});};
-$('refreshList').onclick=load;
-$('line').onchange=()=>{cancelRouteRetry();episodeRequest++;const line=lines[Number($('line').value)],index=line?.episodes.indexOf(episode) ?? -1;episodePage=index>=0?Math.floor(index/EPISODES_PER_PAGE):0;renderEpisodes();};
+$('refreshList').onclick=()=>load(true);
+function updateLineResume(){
+  const line=lines[Number($('line').value)],origin=lines.find(item=>item.episodes.includes(episode));
+  const match=origin && line!==origin && playbackRecord?.started && !playbackRecord.completed &&
+    playbackLive!==true && Number.isFinite(video.duration) && video.duration>0?
+    matchingEpisode({origin,target:episode},line):null;
+  const resume=$('resumeLine');
+  resume.hidden=!match;
+  if(match){
+    resume.textContent='接着播放 · '+match.name;
+    resume.onclick=()=>{
+      const saved={position:video.previewTime ?? video.currentTime,duration:video.duration};
+      selectEpisode(line,match);
+      resolveEpisode(line,match,saved);
+    };
+  }
+  return match;
+}
+$('line').onchange=()=>{
+  const line=lines[Number($('line').value)],match=updateLineResume();
+  // Browsing another episode list should not disable recovery for the
+  // video that is still playing. Only cancel an outstanding resolution.
+  if(routeAttempt?.stage==='resolving'){
+    cancelRouteRetry();episodeRequest++;episode=null;
+    setBuffering(false);status('选择集数开始播放');
+  }
+  const index=line.episodes.indexOf(match || episode);
+  episodePage=index>=0?Math.floor(index/EPISODES_PER_PAGE):0;
+  renderEpisodes();
+};
 $('mode').onchange=()=>{if(desktopPlaybackEnabled()){applyPlaybackPolicy();return;}if(original){if(routeAttempt)routeAttempt.mode=$('mode').value;const selection=episodeRequest;startMode().catch(e=>{if(selection===episodeRequest)playbackFailed(playingEpoch,e.message);});}};
 $('directOpen').onclick=()=>{$('directError').textContent='';$('directDialog').showModal();};
 $('closeDirect').onclick=()=>$('directDialog').close();

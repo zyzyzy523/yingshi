@@ -53,6 +53,7 @@ type downloadJob struct {
 	verifyTotal   int64
 	workers       int
 	cancel        context.CancelFunc
+	pausing       bool
 	discardOnStop bool
 	upstream      downloadMedia
 	origin        downloadOrigin
@@ -230,7 +231,7 @@ func (app *App) launchDownload(job *downloadJob) (map[string]any, error) {
 func (job *downloadJob) snapshot() map[string]any {
 	return map[string]any{"id": job.id, "title": job.title, "media": job.media, "state": job.state,
 		"done": job.done, "total": job.total, "segments": job.segments, "path": job.path,
-		"message": job.errText, "retrying": job.retrying,
+		"message": job.errText, "retrying": job.retrying, "pausing": job.pausing,
 		"verified": job.verified, "verify_total": job.verifyTotal,
 		"resumable": job.state == "paused" || (job.state == "error" && job.done > 0)}
 }
@@ -292,6 +293,22 @@ func (app *App) deleteDownloadRecord(id string) error {
 	return app.forgetDownload(job)
 }
 
+// Use the same checkpoint path as a clean shutdown. The worker still owns
+// the partial file until it has finished writing and changed state to paused.
+func (app *App) pauseDownload(id string) error {
+	app.downloadMu.Lock()
+	defer app.downloadMu.Unlock()
+	job := app.downloads[id]
+	if job == nil {
+		return errors.New("下载任务不存在")
+	}
+	if job.state == "running" && !job.discardOnStop && !job.pausing {
+		job.pausing = true
+		job.cancel()
+	}
+	return nil
+}
+
 func (app *App) cancelDownload(id string) map[string]any {
 	app.downloadMu.Lock()
 	defer app.downloadMu.Unlock()
@@ -348,6 +365,7 @@ func (app *App) runDownload(ctx context.Context, job *downloadJob, cancel contex
 	app.downloadMu.Lock()
 	defer app.downloadMu.Unlock()
 	job.cancel = nil
+	job.pausing = false
 	job.retrying = false
 	switch {
 	case err == nil:

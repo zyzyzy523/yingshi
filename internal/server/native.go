@@ -121,16 +121,20 @@ func (app *App) nativePost(route string, body map[string]any) (any, error) {
 		if value, ok := body["session"]; ok {
 			session = jsonutil.Int(value, 0)
 		}
-		if err := app.Native.Load(valid, floatValue(body["start"]), session); err != nil {
+		if err := app.Native.Load(valid, floatValue(body["start"]), session, readBufferMultiplier()); err != nil {
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
+	case "/api/native/audio":
+		return app.Native.Audio(jsonutil.Int(body["session"], -1), text(body["action"]), jsonutil.Int(body["value"], -1))
 	case "/api/native/stop":
 		return map[string]any{"ok": true}, app.Native.Stop()
 	case "/api/native/control":
-		return map[string]any{"ok": true}, app.Native.Control(text(body["action"]), body["value"])
+		return map[string]any{"ok": true}, app.Native.Control(text(body["action"]), body["value"], jsonutil.Int(body["session"], 0), jsonutil.Int(body["seekSeq"], 0))
 	case "/api/native/bounds":
+		loading, _ := body["loading"].(bool)
 		bounds := native.Bounds{
+			Loading: loading, Session: jsonutil.Int(body["session"], 0),
 			Contain: text(body["fit"]) != "cover",
 			X:       floatValue(body["x"]), Y: floatValue(body["y"]),
 			Width: floatValue(body["width"]), Height: floatValue(body["height"]),

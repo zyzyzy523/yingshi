@@ -3,7 +3,9 @@
 // Preserve a small copy of the last displayed image while the decoder
 // fetches a new position. The video and its controls stay attached.
 class VideoSeekPreview {
-  constructor(video, canvas, showBuffer) {
+  constructor(video, canvas, showBuffer, resume) {
+    this.resume = resume;
+    this.resumeWhenReady = this.holding = false;
     this.video = video;
     this.canvas = canvas;
     this.showBuffer = showBuffer;
@@ -16,13 +18,25 @@ class VideoSeekPreview {
     this.seekTimer = null;
     this.frame = null;
     video.addEventListener('loadeddata', () => this.capture());
+    // A seek may complete while the window is still hidden. Wait until
+    // both conditions clear, and leave picture-in-picture alone.
+    const hidden = () => document.hidden && document.pictureInPictureElement !== video &&
+      video.webkitPresentationMode !== 'picture-in-picture';
+    document.addEventListener('visibilitychange', () => {
+      if (!this.enabled) return;
+      if (hidden()) this.holdPlayback();
+      else if (!this.pending) this.releasePlayback();
+    });
+    video.addEventListener('play', () => {
+      if (this.enabled && (this.holding || hidden())) this.holdPlayback();
+    });
     video.addEventListener('playing', () => this.scheduleCapture());
     video.addEventListener('pause', () => {
       this.stopCapture();
       this.capture();
     });
     video.addEventListener('seeking', () => this.beginSeek());
-    for (const event of ['seeked', 'canplay']) {
+    for (const event of ['seeked', 'canplay', 'playing', 'loadeddata', 'pause']) {
       video.addEventListener(event, () => this.awaitFrame());
     }
   }
@@ -38,7 +52,9 @@ class VideoSeekPreview {
   }
 
   endPlayback() {
+    this.holding = this.resumeWhenReady = false;
     this.pending = false;
+    clearTimeout(this.indicatorTimer);
     this.generation++;
     this.stopCapture();
     this.cancelFrameWait();
@@ -79,16 +95,42 @@ class VideoSeekPreview {
     }
   }
 
+  holdPlayback() {
+    this.holding = true;
+    if (!this.video.paused && !this.video.ended) {
+      this.resumeWhenReady = true;
+      this.video.pause();
+    }
+  }
+
+  releasePlayback() {
+    if (!this.holding || document.hidden) return;
+    const resume = this.resumeWhenReady;
+    this.holding = this.resumeWhenReady = false;
+    if (resume && this.video.paused && !this.video.ended) this.resume();
+  }
+
+  toggleWhileWaiting() {
+    if (!this.holding) return false;
+    this.resumeWhenReady = !this.resumeWhenReady;
+    return true;
+  }
+
   beginSeek() {
     if (!this.enabled || !this.video.seeking) return;
     this.generation++;
     this.stopCapture();
     this.cancelFrameWait();
     this.pending = true;
-    this.canvas.hidden = !this.saved;
-    this.seekTimer = setTimeout(() => {
-      this.seekTimer = null;
-      if (this.pending) this.showBuffer(true);
+    if (this.holding) this.holdPlayback();
+    clearTimeout(this.indicatorTimer);
+    this.indicatorTimer = setTimeout(() => {
+      if (!this.pending) return;
+      // Stop the media clock before covering the live picture. Short cached
+      // seeks never need to pause or display the previous frame.
+      this.holdPlayback();
+      this.canvas.hidden = !this.saved;
+      this.showBuffer(true);
     }, 150);
   }
 
@@ -103,18 +145,21 @@ class VideoSeekPreview {
     if (!this.pending || this.video.seeking || this.video.readyState < 2) return;
     this.cancelFrameWait();
     const generation = this.generation;
-    const finish = () => {
+    const finish = (decoded = false) => {
       if (!this.pending || generation !== this.generation || this.video.seeking || this.video.readyState < 2) return;
+      if (!decoded && !this.video.paused && this.video.readyState < 3 && !this.video.ended) return;
       this.cancelFrameWait();
+      clearTimeout(this.indicatorTimer);
       this.pending = false;
       this.canvas.hidden = true;
       this.showBuffer(false);
       this.capture();
+      this.releasePlayback();
       this.scheduleCapture();
     };
     if (this.video.requestVideoFrameCallback && this.video.videoWidth) {
       this.frame = this.video.requestVideoFrameCallback((_, frame) => {
-        if (Math.abs(frame.mediaTime - this.video.currentTime) < 1) finish();
+        if (Math.abs(frame.mediaTime - this.video.currentTime) < 1) finish(true);
       });
       // In paused playback the sought image can already have been submitted
       // before seeked fires, so another frame callback may never arrive.

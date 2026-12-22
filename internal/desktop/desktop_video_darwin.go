@@ -6,15 +6,18 @@ package desktop
 #cgo darwin LDFLAGS: -framework Cocoa -framework WebKit
 #include <stdlib.h>
 int YingshiVLCInit(const char* libraryPath, const char* pluginPath);
-void YingshiVLCPlay(const char* url);
+void YingshiVLCPlay(const char* url, const char* cache, const char* prefetch, const char* adaptive);
+typedef struct VLCTrack { int id; char *name; struct VLCTrack *next; } VLCTrack;
+int YingshiVLCAudio(int action, int value, int *track, int *channel, VLCTrack **list);
+void YingshiVLCFreeTracks(VLCTrack *list);
 void YingshiVLCStop(void);
 void YingshiVLCPause(int paused);
 void YingshiVLCSeek(long long positionMs);
 void YingshiVLCSetVolume(int volume);
 void YingshiVLCSetRate(float rate);
-void YingshiVLCGetState(double* position, double* duration, int* paused, int* width, int* height);
-int YingshiVLCTakeFlags(void);
-void YingshiVideoBounds(double x, double y, double width, double height, int visible, const char *crop);
+void YingshiVLCGetState(double* position, double* duration, int* paused, int* width, int* height, int* displayed);
+int YingshiVLCTakeFlags(int *percent);
+void YingshiVideoBounds(double x, double y, double width, double height, int visible, int loading, const char *crop);
 */
 import "C"
 
@@ -78,13 +81,19 @@ func (player *darwinPlayer) Available() bool {
 	return ok
 }
 
-func (player *darwinPlayer) Load(address string, start float64) error {
+func (player *darwinPlayer) Load(address string, start float64, multiplier int) error {
 	if err := player.ensure(); err != nil {
 		return err
 	}
 	cAddress := C.CString(address)
 	defer C.free(unsafe.Pointer(cAddress))
-	C.YingshiVLCPlay(cAddress)
+	options := native.MediaOptions(multiplier)
+	cache, prefetch := C.CString(options[0]), C.CString(options[1])
+	defer C.free(unsafe.Pointer(cache))
+	defer C.free(unsafe.Pointer(prefetch))
+	adaptive := C.CString(options[2])
+	defer C.free(unsafe.Pointer(adaptive))
+	C.YingshiVLCPlay(cAddress, cache, prefetch, adaptive)
 	if start > 0 {
 		return player.Seek(start)
 	}
@@ -120,6 +129,23 @@ func (player *darwinPlayer) SetRate(rate float64) error {
 	return nil
 }
 
+func (player *darwinPlayer) Audio(action string, value int) (native.AudioState, error) {
+	var track, channel C.int
+	var list *C.VLCTrack
+	op := map[string]C.int{"track": 1, "channel": 2}[action]
+	if C.YingshiVLCAudio(op, C.int(value), &track, &channel, &list) != 0 {
+		return native.AudioState{}, errors.New("音频尚未就绪或不支持此选项")
+	}
+	defer C.YingshiVLCFreeTracks(list)
+	state := native.AudioState{Track: int(track), Channel: int(channel)}
+	for item := list; item != nil; item = item.next {
+		if item.id >= 0 {
+			state.Tracks = append(state.Tracks, native.AudioTrack{ID: int(item.id), Name: C.GoString(item.name)})
+		}
+	}
+	return state, nil
+}
+
 func (player *darwinPlayer) Bounds(bounds native.Bounds) error {
 	player.boundsMu.Lock()
 	defer player.boundsMu.Unlock()
@@ -131,21 +157,26 @@ func (player *darwinPlayer) Bounds(bounds native.Bounds) error {
 	if bounds.Visible {
 		visible = 1
 	}
+	loading := C.int(0)
+	if bounds.Loading {
+		loading = 1
+	}
 	crop := C.CString(bounds.CropGeometry())
 	defer C.free(unsafe.Pointer(crop))
-	C.YingshiVideoBounds(C.double(bounds.X), C.double(bounds.Y), C.double(bounds.Width), C.double(bounds.Height), visible, crop)
+	C.YingshiVideoBounds(C.double(bounds.X), C.double(bounds.Y), C.double(bounds.Width), C.double(bounds.Height), visible, loading, crop)
 	return nil
 }
 
 func (player *darwinPlayer) State() native.State {
 	var position, duration C.double
-	var paused, width, height C.int
-	C.YingshiVLCGetState(&position, &duration, &paused, &width, &height)
-	flags := int(C.YingshiVLCTakeFlags())
+	var paused, width, height, displayed C.int
+	C.YingshiVLCGetState(&position, &duration, &paused, &width, &height, &displayed)
+	var percent C.int
+	flags := int(C.YingshiVLCTakeFlags(&percent))
 	return native.State{
 		Position: float64(position), Duration: float64(duration),
 		Paused: paused != 0, Width: int(width), Height: int(height),
-		Flags: flags,
+		DisplayedFrames: int(displayed), Flags: flags, BufferPercent: int(percent),
 	}
 }
 

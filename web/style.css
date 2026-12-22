@@ -85,7 +85,11 @@ dialog label:has(input[type=checkbox]) {display:flex;align-items:center;gap:9px}
 #updateNotes {white-space:pre-wrap}
 #downloadSettingsForm {display:grid;gap:10px}
 #downloadWorkers {width:8rem}
-#downloadSettingsNotice:empty {display:none}
+#downloadSettingsNotice:empty,#bufferNotice:empty {display:none}
+.buffer-choice {display:flex;align-items:center;gap:18px}
+.audio-settings {grid-template-columns:minmax(0,1fr)}
+.audio-settings label {grid-template-columns:minmax(0,1fr)}
+.audio-settings select {width:100%;min-width:0;text-overflow:ellipsis}
 .network-addresses {display:grid;gap:14px}
 .network-addresses>div {display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 .network-addresses code {padding:8px;background:#0003;color:var(--accent);overflow-wrap:anywhere}

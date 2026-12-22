@@ -14,6 +14,7 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'yingshi-test-'));
 const file = name => path.join(temp, name);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let blockDownloadSegment = false;
+let missingAttempts = 0;
 let seekGate;
 const restartPrefix = 64 * 1024;
 const restartRanges = [];
@@ -24,6 +25,12 @@ const media = http.createServer(async (req, res) => {
   await delay(180);
   if (seekGate && /^hevc[2-9]\d*\.ts$/.test(name)) await seekGate;
   if(res.destroyed)return;
+  const fault = url.searchParams.get('fault');
+  if (name.endsWith('.ts') && (fault === 'always' || (fault === 'once' && !missingAttempts++) ||
+      (fault === 'later' && name === 'test2.ts'))) {
+    res.writeHead(404).end();
+    return;
+  }
   if (blockDownloadSegment && name === 'test1.ts') {
     res.writeHead(502).end();
     return;
@@ -77,13 +84,74 @@ class Spider:
     def searchContent(self,key,*args):
         time.sleep(self.delay)
         return {'list':[dict(v,vod_name=key,vod_content='简介'*1000)],'pagecount':1}
-    def categoryContent(self,*args): return {'list':[v],'pagecount':1}
+    def categoryContent(self,tid,pg,*args):
+        if tid == '63':
+            time.sleep(.35)
+            return {'list':[dict(v,vod_name='分类样片'+pg)],'pagecount':2}
+        return {'list':[v],'pagecount':1}
     def detailContent(self,ids):
+        if ids[0].startswith('fault-'):
+            fault = ids[0][6:]
+            media = 'http://127.0.0.1:${port}/test.m3u8'
+            flags = ['主线路','另一音轨']
+            paths = ['HD国语$'+media+'?fault='+fault,'HD粤语$'+media]
+            if fault != 'single':
+                flags.append('备用线路')
+                paths.append('HD国语$'+media)
+            return {'list':[{**v,'vod_play_from':'$$$'.join(flags),'vod_play_url':'$$$'.join(paths)}]}
         episodes = ['第%d集$http://127.0.0.1:${port}/test.%s?ep=%d' %
                     (i,'m3u8' if i%2==1 else 'mp4',i) for i in range(1,25)]
         return {'list':[{**v,'vod_play_from':'测试源','vod_play_url':'#'.join(episodes)}]}
-    def playerContent(self,flag,id,vip): return {'url':id,'parse':0}
+    def playerContent(self,flag,id,vip): return {'url':id.replace('fault=single','fault=always'),'parse':0}
 `);
+}
+
+async function verifyMissingParts(page, address) {
+  await page.goto(address);
+  await page.waitForSelector('.card');
+  const attempts=[];
+  page.on('request',req=>{
+    if(req.method()==='POST' && req.url().endsWith('/api/query') && req.postDataJSON().action==='play')
+      attempts.push(req.postDataJSON().params.flag);
+  });
+  async function start(fault){
+    attempts.length=0;
+    await page.evaluate(async fault=>{
+      browserVideo.muted=true;
+      await openDetail({_sourceKey:'demo',vod_id:'fault-'+fault,vod_name:'分片测试'});
+    },fault);
+    await page.click('#episodes button:first-child');
+  }
+  const playing=flag=>page.waitForFunction(flag=>routeAttempt?.line.flag===flag && playbackRecord?.started &&
+    browserVideo.currentTime>.25 && browserVideo.videoWidth>0 && !browserVideo.paused,flag,{timeout:12000});
+  await start('once');
+  await playing('主线路');
+  assert.equal(missingAttempts>1,true);
+  assert.deepEqual(attempts,['主线路']);
+  assert.doesNotMatch(await page.innerText('#status'),/404|重试/);
+  await start('always');
+  await playing('备用线路');
+  assert.deepEqual(attempts,['主线路','备用线路']);
+  await start('later');
+  await playing('主线路');
+  await playing('备用线路');
+  assert.ok(await page.evaluate(()=>routeAttempt.resume>3),'should resume at the end of the healthy buffer');
+  await page.selectOption('#line','1');
+  assert.ok(await page.locator('#resumeLine').isHidden(),'do not offer to resume on a different language');
+  await page.selectOption('#line','0');
+  assert.ok(await page.locator('#resumeLine').isVisible());
+  await start('once');
+  await playing('主线路');
+  await page.waitForFunction(()=>browserVideo.currentTime>1);
+  await page.selectOption('#line','2');
+  await page.click('#resumeLine');
+  await playing('备用线路');
+  assert.ok(await page.evaluate(()=>routeAttempt.resume>=1 && browserVideo.currentTime>=1));
+  await start('single');
+  await page.waitForFunction(()=>!routeAttempt && $('status').textContent.includes('404'),null,{timeout:12000});
+  assert.deepEqual(attempts,['主线路','主线路']);
+  await page.close();
+  console.log('VOD fragment retry, language matching, resume and bounded fallback passed');
 }
 
 async function verify(page, address) {
@@ -98,6 +166,9 @@ async function verify(page, address) {
   const wait = selector => page.waitForSelector(selector);
   await page.goto(address);
   await wait('.card');
+  await page.keyboard.press('Control+k');
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'keyword');
+  await page.keyboard.press('Escape');
   assert.equal(await page.locator('#continue,#recent').count(),0);
   assert.equal(historyReads,0);
   for (const width of [1280,768,390]) {
@@ -126,6 +197,22 @@ async function verify(page, address) {
     return rail.scrollLeft>0 && selected.left>=bounds.left-1 && selected.right<=bounds.right+1;
   }));
   await page.setViewportSize({width:1280,height:800});
+  const pages=[];
+  page.on('request',req=>{
+    if(req.method()==='POST' && req.url().endsWith('/api/query') && req.postDataJSON().params?.tid==='63')
+      pages.push(req.postDataJSON().params.pg);
+  });
+  await click('#categories button:nth-child(64)');
+  await wait('#list .loading-card');
+  await page.getByText('分类样片1',{exact:true}).waitFor();
+  await click('#next');
+  await page.getByText('分类样片2',{exact:true}).waitFor();
+  await click('#prev');
+  await page.getByText('分类样片1',{exact:true}).waitFor();
+  assert.deepEqual(pages,[1,2]);
+  await click('#refreshList');
+  await page.getByText('分类样片1',{exact:true}).waitFor();
+  assert.equal(pages[2],1);
   await click('#categories button:nth-child(2)');
   await wait('.card');
   await page.fill('#keyword','样片');
@@ -234,7 +321,11 @@ async function verify(page, address) {
   await click('#downloadVideo');
   await click('#playerDownloads');
   const action='#downloadList article:first-child button:first-child';
+  await page.locator('#downloadList article:first-child').getByRole('button',{name:'暂停'}).click();
+  await page.waitForFunction(selector=>document.querySelector(selector).textContent==='继续下载',action);
   await click(action);
+  await page.locator('#downloadList article:first-child').getByRole('button',{name:'取消下载'}).click();
+  await click('#confirmDiscardDownload');
   await page.waitForFunction(()=>document.querySelector('#downloadList article').textContent.includes('已取消'));
   blockDownloadSegment=true;
   await click(action);
@@ -381,7 +472,7 @@ async function verifyHEVC(page, address) {
     assert.equal(await page.evaluate(()=>desktopPlayback?.engine),'browser');
     await page.waitForFunction(()=>seekPreview.saved && !video.paused);
     await page.evaluate(()=>{video.currentTime=8;video.currentTime=9;});
-    await page.waitForFunction(()=>$('bufferingText').textContent==='正在跳转…' && !$('buffering').hidden && !$('seekFrame').hidden);
+    await page.waitForFunction(()=>$('bufferingText').textContent==='跳转加载中…' && !$('buffering').hidden && !$('seekFrame').hidden && video.paused);
     assert.ok(await page.locator('#seekFrame').evaluate(canvas=>{
       const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
       return pixels.some((value,index)=>index%4!==3 && value>32);
@@ -431,12 +522,13 @@ async function verifyNativeSeek(page,address) {
     const report=(position,buffering,paused=false)=>receive({type:'state',session:playingEpoch,position,duration:120,
       seeking:false,paused,buffering,width:640,height:480,frameReady:true});
     const state=()=>[video.seeking,Number($('nativeControls').querySelector('[data-native=seek]').value),
-      $('nativeBuffering').hidden,$('buffering').hidden];
+      $('videoViewport').dataset.loading || '',$('buffering').hidden];
     report(10,false);
     await nativeController.control('seek',70);
     report(10,false);
     const oldPosition=state();
     report(70,true);
+    await new Promise(resolve=>setTimeout(resolve,300));
     const waiting=state();
     report(70,false);
     const arrived=state();
@@ -456,7 +548,7 @@ async function verifyNativeSeek(page,address) {
     await nativeController.control('pause',true);
     return {seek:[oldPosition,waiting,arrived],icons:[paused,latePlaying,resumed,latePaused,icon()]};
   });
-  assert.deepEqual(result.seek,[[true,70,false,true],[true,70,false,true],[false,70,true,true]]);
+  assert.deepEqual(result.seek,[[true,70,'',true],[true,70,'seek',true],[false,70,'',true]]);
   const play=['▶','播放',true], pause=['Ⅱ','暂停',false];
   assert.deepEqual(result.icons,[play,play,pause,pause,pause]);
 }
@@ -539,6 +631,7 @@ async function run() {
     child=running.child;
     const address=await running.address;
     browser=await chromium.launch({channel:'chrome',headless:true,args:['--autoplay-policy=no-user-gesture-required']});
+    await verifyMissingParts(await browser.newPage(),address);
     await verifyUpdates(await browser.newPage(),address);
     await verify(await browser.newPage({viewport:{width:1280,height:800}}),address);
     if(process.platform==='darwin')await verifyHEVC(await browser.newPage(),address);

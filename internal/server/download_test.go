@@ -66,6 +66,44 @@ func waitDownloadProgress(t *testing.T, app *App, id string, minDone int64) {
 	t.Fatal("download did not reach checkpoint")
 }
 
+func TestPauseAndResumeDownload(t *testing.T) {
+	data := makeDownloadSample(150000)
+	const prefix = 64 * 1024
+	var requests atomic.Int32
+	app, route := downloadFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"pause-test"`)
+		if requests.Add(1) == 1 {
+			w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+			w.Write(data[:prefix])
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		if r.Header.Get("Range") != fmt.Sprintf("bytes=%d-", prefix) {
+			t.Errorf("unexpected resume range %s", r.Header.Get("Range"))
+		}
+		http.ServeContent(w, r, "video.mp4", time.Time{}, bytes.NewReader(data))
+	})
+	task, err := app.startDownload(route("/video.mp4"), "pause", downloadOrigin{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := task["id"].(string)
+	waitDownloadProgress(t, app, id, prefix)
+	if err := app.pauseDownload(id); err != nil {
+		t.Fatal(err)
+	}
+	state := awaitJob(t, app, task, "paused")
+	if state["done"] != int64(prefix) || state["resumable"] != true || state["pausing"] != false {
+		t.Fatalf("lost progress: %v", state)
+	}
+	resumed, err := app.resumeDownload(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertDownloaded(t, awaitJob(t, app, resumed, "done"), data)
+}
+
 func TestDownloadContinuesAfterClosingApplication(t *testing.T) {
 	data := makeDownloadSample(150000)
 	const prefix = 70 * 1024

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"yingshi/internal/appconfig"
+	"yingshi/internal/apppaths"
 	"yingshi/internal/jsonutil"
 	"yingshi/internal/lan"
 	"yingshi/internal/native"
@@ -88,6 +90,17 @@ type imageFlight struct {
 type segmentEntry struct {
 	until time.Time
 	raw   []byte
+}
+
+func readBufferMultiplier() int {
+	raw, err := os.ReadFile(apppaths.BufferSettingsPath())
+	var settings struct {
+		Multiplier int `json:"multiplier"`
+	}
+	if err != nil || json.Unmarshal(raw, &settings) != nil || settings.Multiplier < 1 || settings.Multiplier > 5 {
+		return 1
+	}
+	return settings.Multiplier
 }
 
 // New creates the application with a fresh per-process token.

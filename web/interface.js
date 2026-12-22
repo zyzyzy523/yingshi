@@ -43,7 +43,7 @@ function showHighlights(items) {
     $('heroTag').textContent=[item.vod_year,item.vod_area,item.type_name,item.vod_remarks].filter(Boolean).join(' · ')||sourceName();
     $('heroTitle').textContent=item.vod_name;
     $('heroInfo').textContent=item.vod_actor || item.vod_blurb || '';
-    $('heroOpen').onclick=()=>openDetail(item);
+    $('heroOpen').onclick=()=>openDetail(item,$('heroOpen'));
     [...$('heroNav').children].forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)));
   }
   $('heroNav').replaceChildren(...picks.map((item,i)=>{

@@ -3,6 +3,7 @@
 #import <dlfcn.h>
 #import <pthread.h>
 #import <stdlib.h>
+#import <stdatomic.h>
 
 static WKWebView* yingshiWebView = nil;
 static BOOL closing = NO;
@@ -63,6 +64,8 @@ static void beginClosing(void) {
 
 static YingshiWindowDelegate* yingshiDelegate = nil;
 static NSView* yingshiVideoView = nil;
+static NSView* seekOverlay = nil;
+static NSProgressIndicator* seekSpinner = nil;
 static char videoCrop[64] = "";
 
 // WKWebView would otherwise consume drags in the transparent title bar.
@@ -87,6 +90,21 @@ static char videoCrop[64] = "";
 }
 @end
 
+// libvlc_media_stats_t in the bundled VLC 3 runtime.
+typedef struct {
+    int readBytes; float inputBitrate;
+    int demuxBytes; float demuxBitrate;
+    int corrupted, discontinuities, decodedVideo, decodedAudio;
+    int displayedPictures, lostPictures, playedAudio, lostAudio;
+    int sentPackets, sentBytes; float sendBitrate;
+} VLCStats;
+
+typedef struct VLCTrack {
+    int id;
+    char *name;
+    struct VLCTrack *next;
+} VLCTrack;
+
 typedef struct {
     void* handle;
     void* instance;
@@ -95,6 +113,14 @@ typedef struct {
     void* (*new_fn)(int, const char* const*);
     void (*release_fn)(void*);
     void* (*media_new_location)(void*, const char*);
+    int (*media_stats)(void*, VLCStats*);
+    void (*media_add_option)(void*, const char*);
+    VLCTrack* (*audio_tracks)(void*);
+    void (*free_tracks)(VLCTrack*);
+    int (*get_track)(void*);
+    int (*set_track)(void*, int);
+    int (*get_channel)(void*);
+    int (*set_channel)(void*, int);
     void (*media_release)(void*);
     void* (*mp_new_from_media)(void*);
     void (*mp_set_nsobject)(void*, void*);
@@ -117,8 +143,8 @@ typedef struct {
 
 static vlc_api vlc;
 static pthread_mutex_t vlc_lock = PTHREAD_MUTEX_INITIALIZER;
-static volatile int vlc_end_flag = 0;
-static volatile int vlc_error_flag = 0;
+static atomic_int vlc_flags;
+static atomic_int vlc_buffer_percent = 100;
 
 static void silencePlayer(void) {
     // libVLC stop may wait on a network read. Silence the output while Go
@@ -127,10 +153,16 @@ static void silencePlayer(void) {
 }
 
 static void vlc_event_callback(const void* event, void* opaque) {
-    // libvlc_event_t starts with its integer type.
-    int type = *(const int*)event;
-    if (type == 265) vlc_end_flag = 1;        // MediaPlayerEndReached
-    else if (type == 266) vlc_error_flag = 1; // MediaPlayerEncounteredError
+    // libvlc_event_t has an int type, an object pointer and a payload union.
+    const struct { int type; void *object; float cache; } *ev = event;
+    switch (ev->type) {
+        case 259: // MediaPlayerBuffering
+            if (ev->cache >= 0 && ev->cache <= 100) vlc_buffer_percent = (int)ev->cache;
+            break;
+        case 260: vlc_buffer_percent = 100; break; // Playing
+        case 265: atomic_fetch_or(&vlc_flags, 2); break; // EndReached
+        case 266: atomic_fetch_or(&vlc_flags, 1); break; // EncounteredError
+    }
 }
 
 static int resolve_symbols(void) {
@@ -138,6 +170,14 @@ static int resolve_symbols(void) {
     RESOLVE(new_fn, "libvlc_new");
     RESOLVE(release_fn, "libvlc_release");
     RESOLVE(media_new_location, "libvlc_media_new_location");
+    RESOLVE(media_stats, "libvlc_media_get_stats");
+    RESOLVE(media_add_option, "libvlc_media_add_option");
+    RESOLVE(audio_tracks, "libvlc_audio_get_track_description");
+    RESOLVE(free_tracks, "libvlc_track_description_list_release");
+    RESOLVE(get_track, "libvlc_audio_get_track");
+    RESOLVE(set_track, "libvlc_audio_set_track");
+    RESOLVE(get_channel, "libvlc_audio_get_channel");
+    RESOLVE(set_channel, "libvlc_audio_set_channel");
     RESOLVE(media_release, "libvlc_media_release");
     RESOLVE(mp_new_from_media, "libvlc_media_player_new_from_media");
     RESOLVE(mp_set_nsobject, "libvlc_media_player_set_nsobject");
@@ -181,7 +221,7 @@ static void ensure_video_view(void) {
     [yingshiWebView addSubview:yingshiVideoView];
 }
 
-static void play_on_main(const char* address) {
+static void play_on_main(const char* address, const char* cache, const char* prefetch, const char* adaptive) {
     if (closing || !vlc.instance) return;
     pthread_mutex_lock(&vlc_lock);
     if (vlc.mp) {
@@ -193,32 +233,40 @@ static void play_on_main(const char* address) {
         vlc.media_release(vlc.media);
         vlc.media = NULL;
     }
-    vlc_end_flag = 0;
-    vlc_error_flag = 0;
+    vlc_flags = 0;
+    vlc_buffer_percent = 100;
     vlc.media = vlc.media_new_location(vlc.instance, address);
     if (!vlc.media) {
         pthread_mutex_unlock(&vlc_lock);
         return;
     }
+    vlc.media_add_option(vlc.media, cache);
+    vlc.media_add_option(vlc.media, prefetch);
+    vlc.media_add_option(vlc.media, adaptive);
     vlc.mp = vlc.mp_new_from_media(vlc.media);
     if (vlc.mp) {
         ensure_video_view();
         if (yingshiVideoView) vlc.mp_set_nsobject(vlc.mp, (void*)yingshiVideoView);
         vlc.set_crop(vlc.mp, videoCrop);
-        vlc.mp_play(vlc.mp);
         if (vlc.mp_event_manager && vlc.event_attach) {
             void* manager = vlc.mp_event_manager(vlc.mp);
+            vlc.event_attach(manager, 259, vlc_event_callback, NULL);
+            vlc.event_attach(manager, 260, vlc_event_callback, NULL);
             vlc.event_attach(manager, 265, vlc_event_callback, NULL);
             vlc.event_attach(manager, 266, vlc_event_callback, NULL);
         }
+        if (vlc.mp_play(vlc.mp) < 0) atomic_fetch_or(&vlc_flags, 1);
     }
     pthread_mutex_unlock(&vlc_lock);
 }
 
-void YingshiVLCPlay(const char* url) {
+void YingshiVLCPlay(const char* url, const char* cache, const char* prefetch, const char* adaptive) {
+    NSString* clockBuffer = [NSString stringWithUTF8String:cache];
+    NSString* adaptiveBuffer = [NSString stringWithUTF8String:adaptive];
+    NSString* readAhead = [NSString stringWithUTF8String:prefetch];
     NSString* address = [NSString stringWithUTF8String:url];
     dispatch_async(dispatch_get_main_queue(), ^{
-        play_on_main([address UTF8String]);
+        play_on_main(address.UTF8String, clockBuffer.UTF8String, readAhead.UTF8String, adaptiveBuffer.UTF8String);
     });
 }
 
@@ -263,7 +311,8 @@ void YingshiVLCSetRate(float rate) {
     });
 }
 
-void YingshiVLCGetState(double* position, double* duration, int* paused, int* width, int* height) {
+void YingshiVLCGetState(double* position, double* duration, int* paused, int* width, int* height, int* displayed) {
+    *displayed = -1;
     *position = 0;
     *duration = 0;
     *paused = 1;
@@ -272,6 +321,8 @@ void YingshiVLCGetState(double* position, double* duration, int* paused, int* wi
     pthread_mutex_lock(&vlc_lock);
     void* mp = vlc.mp;
     if (mp) {
+        VLCStats stats;
+        if (vlc.media && vlc.media_stats(vlc.media, &stats)) *displayed = stats.displayedPictures;
         int64_t current = vlc.mp_get_time(mp);
         int64_t length = vlc.mp_get_length(mp);
         if (current > 0) *position = (double)current / 1000.0;
@@ -287,14 +338,62 @@ void YingshiVLCGetState(double* position, double* duration, int* paused, int* wi
     pthread_mutex_unlock(&vlc_lock);
 }
 
-int YingshiVLCTakeFlags(void) {
-    int flags = 0;
-    if (vlc_error_flag) { flags |= 1; vlc_error_flag = 0; }
-    if (vlc_end_flag) { flags |= 2; vlc_end_flag = 0; }
-    return flags;
+int YingshiVLCTakeFlags(int *percent) {
+    *percent = vlc_buffer_percent;
+    return atomic_exchange(&vlc_flags, 0) | (*percent < 100 ? 4 : 0);
 }
 
-void YingshiVideoBounds(double x, double y, double width, double height, int visible, const char *crop) {
+int YingshiVLCAudio(int action, int value, int *track, int *channel, VLCTrack **list) {
+    pthread_mutex_lock(&vlc_lock);
+    int result = -1;
+    if (vlc.mp) {
+        result = action == 1 ? vlc.set_track(vlc.mp, value) :
+                 action == 2 ? vlc.set_channel(vlc.mp, value) : 0;
+        if (result == 0) {
+            *track = vlc.get_track(vlc.mp);
+            *channel = vlc.get_channel(vlc.mp);
+            *list = vlc.audio_tracks(vlc.mp);
+        }
+    }
+    pthread_mutex_unlock(&vlc_lock);
+    return result;
+}
+
+void YingshiVLCFreeTracks(VLCTrack *list) {
+    if (list) vlc.free_tracks(list);
+}
+
+// Keep the decoder surface attached and visible even when the network is
+// slow. A separate, click-through view never obscures the whole picture.
+static void showSeekOverlay(BOOL show) {
+    if (!seekOverlay && show) {
+        seekOverlay = [[YingshiVideoView alloc] initWithFrame:NSMakeRect(0, 0, 144, 80)];
+        seekOverlay.wantsLayer = YES;
+        seekOverlay.layer.cornerRadius = 12;
+        seekOverlay.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:.68].CGColor;
+        seekSpinner = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(56, 35, 32, 32)];
+        seekSpinner.style = NSProgressIndicatorStyleSpinning;
+        seekSpinner.indeterminate = YES;
+        [seekOverlay addSubview:seekSpinner];
+        NSTextField *label = [NSTextField labelWithString:@"跳转加载中…"];
+        label.textColor = NSColor.whiteColor;
+        label.alignment = NSTextAlignmentCenter;
+        label.frame = NSMakeRect(0, 10, 144, 18);
+        [seekOverlay addSubview:label];
+        [yingshiWebView addSubview:seekOverlay positioned:NSWindowAbove relativeTo:yingshiVideoView];
+        seekOverlay.hidden = YES;
+    }
+    if (show) {
+        NSRect rect = yingshiVideoView.frame;
+        [seekOverlay setFrameOrigin:NSMakePoint(NSMidX(rect)-72, NSMidY(rect)-40)];
+        if (seekOverlay.hidden) [seekSpinner startAnimation:nil];
+    } else if (seekOverlay && !seekOverlay.hidden) {
+        [seekSpinner stopAnimation:nil];
+    }
+    seekOverlay.hidden = !show;
+}
+
+void YingshiVideoBounds(double x, double y, double width, double height, int visible, int loading, const char *crop) {
     NSString *geometry = [NSString stringWithUTF8String:crop];
     dispatch_async(dispatch_get_main_queue(), ^{
         ensure_video_view();
@@ -308,6 +407,7 @@ void YingshiVideoBounds(double x, double y, double width, double height, int vis
         CGFloat top = [yingshiWebView isFlipped] ? y : (bounds.size.height - y - height);
         yingshiVideoView.frame = NSMakeRect(x, top, width, height);
         [yingshiVideoView setHidden:visible ? NO : YES];
+        showSeekOverlay(visible && loading);
     });
 }
 

@@ -100,6 +100,13 @@ func (app *App) dispatchPost(ctx context.Context, route string, body map[string]
 	case "/api/network/pair":
 		result, err := app.LAN.CreatePairing()
 		return result, false, err
+	case "/api/buffer/settings":
+		value := floatValue(body["multiplier"])
+		if value < 1 || value > 5 || value != float64(int(value)) {
+			return nil, false, errors.New("缓存倍数应为 1 到 5 的整数")
+		}
+		settings := map[string]int{"multiplier": int(value)}
+		return settings, false, appconfig.WriteAtomic(apppaths.BufferSettingsPath(), settings)
 	case "/api/download/settings":
 		return app.downloadSettings(), false, nil
 	case "/api/download/settings/save":
@@ -140,6 +147,8 @@ func (app *App) dispatchPost(ctx context.Context, route string, body map[string]
 	case "/api/download/resume":
 		result, err := app.resumeDownload(text(body["id"]))
 		return result, false, err
+	case "/api/download/pause":
+		return map[string]any{"ok": true}, false, app.pauseDownload(text(body["id"]))
 	case "/api/download/folder":
 		return map[string]any{"ok": true}, false, app.openDownloadDirectory()
 	case "/api/download/cancel":

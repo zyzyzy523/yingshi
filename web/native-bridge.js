@@ -31,7 +31,8 @@
     available: () => call('available'),
     load: value => call('load', value),
     stop: () => call('stop'),
-    control: (action, value) => call('control', { action, value }),
+    audio: (session, action, value) => call('audio', { session, action, value }),
+    control: (action, value, session, seekSeq) => call('control', { action, value, session, seekSeq }),
     bounds: value => call('bounds', { ...value, ratio: window.devicePixelRatio || 1, seq: ++boundsSeq }),
     fullscreen: active => call('fullscreen', { active }),
     subscribe: callback => {

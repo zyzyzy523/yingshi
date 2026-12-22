@@ -90,7 +90,25 @@ main:has(#welcome:not([hidden])) .live-dot {background:var(--muted)}
 .filters select,.search-source-chip {font-size:12px;margin-bottom:14px;max-width:100%}
 .search-source-chip.active,.episodes button.active,.episode-pages button.active,.favorite-toggle[aria-pressed=true] {color:var(--accent);border-color:#63efd661;background:var(--tint)}
 .notice {color:#efc58f;line-height:1.8;margin:12px 0;overflow-wrap:anywhere}
+.catalog-section:has(#list[aria-busy=true]) .notice {color:var(--muted)}
+.catalog-section:has(#list[aria-busy=true]) #refreshList .icon {animation:spin 1.2s linear infinite}
+.search-source-chip.pending {color:var(--muted)}
+.search-sources {max-height:145px;overflow:auto;gap:7px;padding:2px}
+.search-sources:not([hidden]) {margin:0 0 14px}
+.search-source-chip {margin:0;padding:7px 11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cards {display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:25px 17px}
+.loading-card {min-width:0;animation:catalog-pulse 1.5s ease-in-out infinite alternate}
+.loading-card::before,.loading-card::after {display:block;content:"";background:var(--surface);border-radius:12px}
+.loading-card::before {aspect-ratio:5/7}
+.loading-card::after {height:12px;width:68%;margin:14px 0 32px;border-radius:5px;box-shadow:0 20px 0 -2px var(--surface)}
+@keyframes catalog-pulse {from{opacity:.56}to{opacity:1}}
+.card[aria-busy=true],#heroOpen[aria-busy=true] {cursor:progress}
+.card[aria-busy=true] .poster::after {content:"";position:absolute;inset:0;margin:auto;width:26px;height:26px;border-radius:50%;border:3px solid #ffffff55;border-top-color:var(--accent);box-shadow:0 0 0 100vmax #050b1b80;background:#050b1b80;animation:spin .85s linear infinite}
+#heroOpen[aria-busy=true] .icon {visibility:hidden;position:absolute}
+#heroOpen[aria-busy=true]::before {content:"";width:15px;height:15px;border:2px solid #03233944;border-top-color:currentColor;border-radius:50%;animation:spin 1s linear infinite}
+@media(prefers-reduced-motion:reduce){
+  .loading-card,.card[aria-busy=true] .poster::after,#heroOpen[aria-busy=true]::before,.catalog-section:has(#list[aria-busy=true]) #refreshList .icon {animation:none}
+}
 .card {display:block;background:none;border:0;padding:0;text-align:left}
 .card:hover {background:none}
 .poster {position:relative;aspect-ratio:5/7;border-radius:12px;background:linear-gradient(140deg,#273e65,#151e41);overflow:hidden;transition:transform .2s}
@@ -142,10 +160,12 @@ body:has(#playerSection:not([hidden])) main {margin:0;padding:0}
 .video-wrap[data-loading] #startEpisode,.video-wrap[data-loading] .resume-playback {visibility:hidden}
 .video-wrap[data-loading] video::-webkit-media-controls-overlay-play-button {display:none}
 .buffering {position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:10px;pointer-events:none;font-size:13px;text-shadow:0 1px 5px #000;z-index:2}
-.video-wrap[data-loading=seek] .buffering {align-content:start;padding-top:18px}
+.video-wrap[data-loading=seek] .buffering {background:#03071355;color:#fff}
+.video-wrap.native-active:not(.native-controls-hidden) .buffering {bottom:64px}
 .buffering-spinner {border:3px solid #ffffff44;border-top-color:var(--accent);width:36px;height:36px;border-radius:50%;animation:spin .9s linear infinite}
 @keyframes spin {to {transform:rotate(360deg)}}
-.native-buffering {font-size:12px;color:var(--accent)}
+.native-buffering {display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--accent)}
+.native-buffering::before {content:"";width:12px;height:12px;border-radius:50%;border:2px solid #ffffff44;border-top-color:currentColor;animation:spin .9s linear infinite}
 .player-bar {display:flex;justify-content:space-between;align-items:center;gap:16px;padding:20px 0 8px;flex-wrap:wrap}
 .player-bar>div:first-child {min-width:0;flex:1 1 220px;overflow-wrap:anywhere}
 .player-bar p,.description,#downloadInfo {font-size:13px;line-height:1.8;color:var(--muted);margin-top:5px;overflow-wrap:anywhere}
@@ -159,6 +179,7 @@ body:has(#playerSection:not([hidden])) main {margin:0;padding:0}
 .panel-heading h3 {font-size:17px}
 .episode-panel label {font-size:12px;color:var(--muted)}
 #line {width:100%;margin:8px 0 16px;font-size:13px}
+#resumeLine {display:block;width:100%;margin:-5px 0 14px;background:var(--tint);color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .episodes {display:grid;gap:8px;grid-template-columns:repeat(3,minmax(0,1fr))}
 .episodes button {padding:11px 4px;font-size:13px;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
 .episode-tooltip {position:fixed;max-width:320px;padding:8px 12px;background:var(--raised);border:1px solid var(--line);border-radius:8px;font-size:12px;z-index:10;pointer-events:none;overflow-wrap:anywhere}

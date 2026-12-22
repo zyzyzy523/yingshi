@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"yingshi/internal/apppaths"
+	"yingshi/internal/native"
 )
 
 var (
@@ -29,7 +30,6 @@ var (
 var (
 	vlcEndFlag       atomic.Uint32
 	vlcErrorFlag     atomic.Uint32
-	vlcBufferingFlag atomic.Uint32
 	vlcBufferPercent atomic.Uint32
 )
 
@@ -41,19 +41,17 @@ var eventCallback = syscall.NewCallback(func(event uintptr, opaque uintptr) uint
 	switch *(*int32)(unsafe.Pointer(event)) {
 	case 259: // libvlc_MediaPlayerBuffering; the union holds float new_cache
 		percent := *(*float32)(unsafe.Add(unsafe.Pointer(event), 16))
-		vlcBufferingFlag.Store(1)
-		if percent > 0 && percent <= 100 {
+		if percent >= 0 && percent <= 100 {
 			vlcBufferPercent.Store(uint32(percent))
 		}
 	case 260: // libvlc_MediaPlayerPlaying
-		vlcBufferingFlag.Store(0)
 		vlcBufferPercent.Store(100)
 	case 265: // libvlc_MediaPlayerEndReached
 		vlcEndFlag.Store(1)
-		vlcBufferingFlag.Store(0)
+		vlcBufferPercent.Store(100)
 	case 266: // libvlc_MediaPlayerEncounteredError
 		vlcErrorFlag.Store(1)
-		vlcBufferingFlag.Store(0)
+		vlcBufferPercent.Store(100)
 	}
 	return 0
 })
@@ -89,7 +87,7 @@ func NewEngine() (*Engine, error) {
 }
 
 // Play renders address into hwnd, replacing the current media.
-func (engine *Engine) Play(hwnd uintptr, address string, start float64) error {
+func (engine *Engine) Play(hwnd uintptr, address string, start float64, multiplier int) error {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	engine.stopLocked()
@@ -105,6 +103,11 @@ func (engine *Engine) Play(hwnd uintptr, address string, start float64) error {
 		return errors.New("VLC 无法打开此地址")
 	}
 	engine.media = media
+	for _, option := range native.MediaOptions(multiplier) {
+		arg, _ := syscall.BytePtrFromString(option)
+		engine.library.mediaAddOption.Call(media, uintptr(unsafe.Pointer(arg)))
+		runtime.KeepAlive(arg)
+	}
 	mp, _, _ := engine.library.mediaPlayerNewFromMedia.Call(media)
 	if mp == 0 {
 		return errors.New("VLC 无法创建播放器")
@@ -117,7 +120,7 @@ func (engine *Engine) Play(hwnd uintptr, address string, start float64) error {
 			engine.library.eventAttach.Call(manager, eventType, eventCallback, 0)
 		}
 	}
-	vlcBufferingFlag.Store(1)
+
 	vlcBufferPercent.Store(0)
 	if code, _, _ := engine.library.mediaPlayerPlay.Call(mp); int32(code) < 0 {
 		return errors.New("VLC 无法播放此地址")
@@ -197,12 +200,70 @@ func (engine *Engine) SetRate(rate float64) {
 	engine.library.mediaPlayerSetRate.Call(mp, uintptr(math.Float32bits(float32(rate))))
 }
 
+// trackDescription mirrors libvlc_track_description_t. VLC owns the list.
+type trackDescription struct {
+	id   int32
+	name *byte
+	next *trackDescription
+}
+
+func (engine *Engine) Audio(action string, value int) (native.AudioState, error) {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	mp, lib := engine.mp, engine.library
+	if mp == 0 {
+		return native.AudioState{}, errors.New("播放器尚未就绪")
+	}
+	var code uintptr
+	switch action {
+	case "track":
+		code, _, _ = lib.audioSetTrack.Call(mp, uintptr(value))
+	case "channel":
+		code, _, _ = lib.audioSetChannel.Call(mp, uintptr(value))
+	}
+	if int32(code) != 0 {
+		return native.AudioState{}, errors.New("音频尚未就绪或不支持此选项")
+	}
+	track, _, _ := lib.audioGetTrack.Call(mp)
+	channel, _, _ := lib.audioGetChannel.Call(mp)
+	state := native.AudioState{Track: int(int32(track)), Channel: int(int32(channel))}
+	head, _, _ := lib.audioTracks.Call(mp)
+	if head != 0 {
+		defer lib.freeTracks.Call(head)
+		for item := (*trackDescription)(uintptrToPointer(head)); item != nil; item = item.next {
+			if item.id >= 0 {
+				state.Tracks = append(state.Tracks, native.AudioTrack{ID: int(item.id), Name: cString(item.name)})
+			}
+		}
+	}
+	return state, nil
+}
+
+// mediaStats mirrors libvlc_media_stats_t in the bundled VLC 3 runtime.
+type mediaStats struct {
+	readBytes                                               int32
+	inputBitrate                                            float32
+	demuxBytes                                              int32
+	demuxBitrate                                            float32
+	corrupted, discontinuities, decodedVideo, decodedAudio  int32
+	displayedPictures, lostPictures, playedAudio, lostAudio int32
+	sentPackets, sentBytes                                  int32
+	sendBitrate                                             float32
+}
+
 // State returns the current playback snapshot. Flags: 1 error, 2 ended,
 // 4 buffering.
-func (engine *Engine) State() (position, duration float64, paused bool, width, height int, flags int) {
+func (engine *Engine) State() (position, duration float64, paused bool, width, height int, flags, displayed int) {
 	engine.mu.Lock()
+	defer engine.mu.Unlock()
 	mp := engine.mp
-	engine.mu.Unlock()
+	displayed = -1
+	var stats mediaStats
+	if engine.media != 0 {
+		if ok, _, _ := engine.library.mediaStats.Call(engine.media, uintptr(unsafe.Pointer(&stats))); int32(ok) != 0 {
+			displayed = int(stats.displayedPictures)
+		}
+	}
 	paused = true
 	if mp != 0 {
 		if current, _, _ := engine.library.mediaPlayerGetTime.Call(mp); int64(current) > 0 {
@@ -226,7 +287,7 @@ func (engine *Engine) State() (position, duration float64, paused bool, width, h
 	if vlcEndFlag.Swap(0) != 0 {
 		flags |= 2
 	}
-	if vlcBufferingFlag.Load() != 0 {
+	if vlcBufferPercent.Load() < 100 {
 		flags |= 4
 	}
 	return
@@ -245,7 +306,6 @@ func (engine *Engine) Stop() {
 }
 
 func (engine *Engine) stopLocked() {
-	vlcBufferingFlag.Store(0)
 	vlcBufferPercent.Store(100)
 	if engine.mp != 0 {
 		engine.library.mediaPlayerStop.Call(engine.mp)
@@ -274,6 +334,14 @@ type library struct {
 	dll                     *syscall.LazyDLL
 	new                     *syscall.LazyProc
 	release                 *syscall.LazyProc
+	mediaStats              *syscall.LazyProc
+	mediaAddOption          *syscall.LazyProc
+	audioTracks             *syscall.LazyProc
+	freeTracks              *syscall.LazyProc
+	audioSetTrack           *syscall.LazyProc
+	audioGetTrack           *syscall.LazyProc
+	audioSetChannel         *syscall.LazyProc
+	audioGetChannel         *syscall.LazyProc
 	mediaNewLocation        *syscall.LazyProc
 	mediaRelease            *syscall.LazyProc
 	mediaPlayerNewFromMedia *syscall.LazyProc
@@ -315,6 +383,14 @@ func loadLibrary() (*library, error) {
 	library := &library{
 		dll: dll,
 		new: dll.NewProc("libvlc_new"), release: dll.NewProc("libvlc_release"),
+		mediaStats:              dll.NewProc("libvlc_media_get_stats"),
+		mediaAddOption:          dll.NewProc("libvlc_media_add_option"),
+		audioTracks:             dll.NewProc("libvlc_audio_get_track_description"),
+		freeTracks:              dll.NewProc("libvlc_track_description_list_release"),
+		audioSetTrack:           dll.NewProc("libvlc_audio_set_track"),
+		audioGetTrack:           dll.NewProc("libvlc_audio_get_track"),
+		audioSetChannel:         dll.NewProc("libvlc_audio_set_channel"),
+		audioGetChannel:         dll.NewProc("libvlc_audio_get_channel"),
 		mediaNewLocation:        dll.NewProc("libvlc_media_new_location"),
 		mediaRelease:            dll.NewProc("libvlc_media_release"),
 		mediaPlayerNewFromMedia: dll.NewProc("libvlc_media_player_new_from_media"),

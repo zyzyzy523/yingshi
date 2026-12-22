@@ -116,7 +116,7 @@ func (app *App) proxy(writer http.ResponseWriter, request *http.Request, key str
 			headers["If-Range"] = validator
 		}
 	}
-	response, err := playback.OpenMedia(request.Context(), app.Sources, entry, headers)
+	response, err := app.openPlaybackMedia(request, entry, headers)
 	if err != nil {
 		app.proxyError(writer, entry, err)
 		return
@@ -167,7 +167,7 @@ func (app *App) proxy(writer http.ResponseWriter, request *http.Request, key str
 			app.writeDASH(writer, entry, raw, final)
 			return
 		}
-		app.writeHLS(writer, entry, raw, final, transform)
+		app.writeHLS(writer, entry, raw, final, transform, intQuery(request.URL.Query(), "hlsWatch", 0))
 		return
 	}
 	defer response.Close()
@@ -191,6 +191,13 @@ func (app *App) proxy(writer http.ResponseWriter, request *http.Request, key str
 	}
 	if flusher != nil && len(first) > 0 && response.Header().Get("Content-Length") != strconv.Itoa(len(first)) {
 		flusher.Flush()
+	}
+	size, _ := strconv.Atoi(response.Header().Get("Content-Length"))
+	if handled, err := copyAhead(writer, request, response, size-len(first)); handled {
+		if err != nil && request.Context().Err() == nil {
+			panic(http.ErrAbortHandler)
+		}
+		return
 	}
 	buffer := make([]byte, 64*1024)
 	for {
@@ -410,6 +417,12 @@ func (app *App) quarkStream(writer http.ResponseWriter, request *http.Request, e
 			return true
 		}
 		remaining := stop - position + 1
+		if handled, err := copyAhead(writer, request, response.Body, remaining); handled {
+			if err != nil {
+				return true
+			}
+			remaining = 0
+		}
 		for remaining > 0 {
 			wanted := len(buffer)
 			if remaining < wanted {
@@ -516,7 +529,43 @@ func (app *App) writeDASH(writer http.ResponseWriter, entry *playback.Entry, raw
 	sendData(writer, rewritten, "application/dash+xml", http.StatusOK, "no-store")
 }
 
-func (app *App) writeHLS(writer http.ResponseWriter, entry *playback.Entry, raw []byte, final string, transform map[string]any) {
+// VLC can stop requesting data after a single missing segment. Confirm a
+// VOD 404 once before returning it, then notify the page via the native hub.
+// Downloads, live playlists and hls.js do not carry this playback marker.
+func (app *App) openPlaybackMedia(request *http.Request, entry *playback.Entry, headers map[string]string) (playback.Response, error) {
+	ctx := request.Context()
+	watch := intQuery(request.URL.Query(), "vodPart", 0)
+	if watch <= 0 || app.Native == nil || request.Method != http.MethodGet {
+		return playback.OpenMedia(ctx, app.Sources, entry, headers)
+	}
+	for attempt := 0; ; attempt++ {
+		response, err := playback.OpenMedia(ctx, app.Sources, entry, headers)
+		var status int
+		var upstream *playback.UpstreamError
+		if err == nil {
+			status = response.StatusCode()
+		} else if errors.As(err, &upstream) {
+			status = upstream.Code
+		}
+		if status == http.StatusNotFound && attempt == 0 {
+			if response != nil {
+				response.Close()
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(500 * time.Millisecond):
+				continue
+			}
+		}
+		if ctx.Err() == nil && (status == http.StatusNotFound || status/100 == 2) {
+			app.Native.Hub().Publish(map[string]any{"type": "vodPart", "watch": watch, "status": status})
+		}
+		return response, err
+	}
+}
+
+func (app *App) writeHLS(writer http.ResponseWriter, entry *playback.Entry, raw []byte, final string, transform map[string]any, watch int) {
 	content := strings.TrimPrefix(string(raw), "\uFEFF")
 	if len(content) > 8*1024*1024 {
 		app.errorResponse(writer, false, errors.New("HLS 清单过大"), http.StatusBadGateway)
@@ -601,6 +650,7 @@ func (app *App) writeHLS(writer http.ResponseWriter, entry *playback.Entry, raw 
 	}
 	lines := []string{}
 	childPlaylist := false
+	vod := strings.Contains(content, "#EXT-X-ENDLIST") || strings.Contains(content, "#EXT-X-PLAYLIST-TYPE:VOD")
 	encrypted := true
 	for _, line := range strings.Split(content, "\n") {
 		if strings.HasPrefix(line, "#") {
@@ -636,6 +686,15 @@ func (app *App) writeHLS(writer http.ResponseWriter, entry *playback.Entry, raw 
 				extension = ".m3u8"
 			}
 			line = rewrite(strings.TrimSpace(line), extension, crypt)
+			// Tag main variants and completed media playlists only. URI
+			// attributes (subtitles, keys, alternate audio) are independent.
+			if watch > 0 {
+				if childPlaylist {
+					line += "?hlsWatch=" + strconv.Itoa(watch)
+				} else if vod {
+					line += "?vodPart=" + strconv.Itoa(watch)
+				}
+			}
 			childPlaylist = false
 		}
 		lines = append(lines, line)

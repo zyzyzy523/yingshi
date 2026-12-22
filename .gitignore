@@ -21,6 +21,7 @@ node_modules/
 web_sources.json
 source_subscription.json
 network_settings.json
+buffer_settings.json
 source_py/
 data/
 instance.json

@@ -91,14 +91,15 @@ func (app *App) get(writer http.ResponseWriter, request *http.Request, isLAN boo
 			csrf, _ = session["csrf"].(string)
 		}
 		response := map[string]any{
-			"config":        cfg,
-			"token":         firstNonEmpty(csrf, app.Token),
-			"ffmpeg":        hasBinary("ffmpeg"),
-			"node":          source.NodeAvailable(),
-			"vlc":           app.VLC != nil,
-			"platform":      runtime.GOOS,
-			"desktop":       !isLAN && app.desktopMode(),
-			"mobile_viewer": isLAN, "source_directory": "",
+			"config":            cfg,
+			"buffer_multiplier": readBufferMultiplier(),
+			"token":             firstNonEmpty(csrf, app.Token),
+			"ffmpeg":            hasBinary("ffmpeg"),
+			"node":              source.NodeAvailable(),
+			"vlc":               app.VLC != nil,
+			"platform":          runtime.GOOS,
+			"desktop":           !isLAN && app.desktopMode(),
+			"mobile_viewer":     isLAN, "source_directory": "",
 		}
 		if !isLAN {
 			response["source_directory"] = apppaths.SourceDir()

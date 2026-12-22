@@ -25,7 +25,7 @@ func BenchmarkRewriteVOD(b *testing.B) {
 			for b.Loop() {
 				app := New(playback.NewRegistry(0), nil, nil)
 				rec := httptest.NewRecorder()
-				app.writeHLS(rec, entry, raw, address, nil)
+				app.writeHLS(rec, entry, raw, address, nil, 0)
 				if rec.Code != 200 || strings.Count(rec.Body.String(), "/media/") != n {
 					b.Fatal("bad rewrite")
 				}
