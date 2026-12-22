@@ -2102,6 +2102,16 @@ function renderUpdate(state){
   $('installUpdate').disabled=busy;
   $('updateHelp').hidden=$('installUpdate').hidden;
   const available=state.phase==='available';
+  const copy=$('copyUpdateURL');
+  copy.hidden=!available || !state.manual_url;
+  copy.onclick=copy.hidden?null:async()=>{
+    try{
+      await navigator.clipboard.writeText(state.manual_url);
+      $('updateNotice').textContent='已复制安装包链接，可粘贴到浏览器中下载。';
+    }catch{
+      $('updateNotice').textContent='请手动复制下载链接：'+state.manual_url;
+    }
+  };
   $('appVersion').dataset.latest=state.latest || '';
   $('updateBadge').hidden=!available;
   $('updateBanner').hidden=!available || state.latest===dismissedUpdate;
@@ -2123,6 +2133,7 @@ async function runUpdate(action){
     $('checkUpdate').hidden=true;$('updateNotice').textContent='请在桌面安装版中检查和安装更新。';return;
   }
   if(action!=='status'){
+    $('copyUpdateURL').hidden=true;
     $('checkUpdate').disabled=$('installUpdate').disabled=true;
     $('updateNotice').textContent=action==='check'?'正在检查新版本…':'正在下载更新…';
   }

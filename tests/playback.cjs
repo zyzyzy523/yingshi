@@ -449,6 +449,9 @@ async function verify(page, address) {
 async function verifyUpdates(page,address) {
   page.setDefaultTimeout(6000);
   let checks=0, installs=0;
+  await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{
+    value:{writeText:async value=>{window.copiedURL=value;}}
+  }));
   const state={current:'1.0.9',latest:'',phase:'idle',configured:true,progress:null};
   await page.route('**/api/config',async route=>{
     const original=await route.fetch();
@@ -467,7 +470,9 @@ async function verifyUpdates(page,address) {
     }else if(state.phase==='checking'){
       Object.assign(state,{phase:'available',latest:'1.0.13',notes:'更新说明'});
     }else if(state.phase==='downloading'){
-      Object.assign(state,{phase:'available',message:'安装包校验失败'});
+      Object.assign(state,installs===1?
+        {phase:'available',message:'安装包下载服务器连接超时',manual_url:'https://example.org/installer.exe'}:
+        {phase:'available',message:'安装包校验失败',manual_url:''});
     }
     return route.fulfill({json:state});
   });
@@ -486,8 +491,12 @@ async function verifyUpdates(page,address) {
   assert.equal(checks,3);
   await page.click('#installUpdate');
   await page.waitForSelector('#updateProgress');
+  await page.click('#copyUpdateURL');
+  assert.equal(await page.evaluate(()=>window.copiedURL),'https://example.org/installer.exe');
+  await page.click('#installUpdate');
   await page.getByText('安装包校验失败',{exact:true}).waitFor();
-  assert.equal(installs,1);
+  assert.ok(await page.isHidden('#copyUpdateURL'));
+  assert.equal(installs,2);
   assert.ok(await page.isEnabled('#installUpdate'));
   await page.click('#closeAdvanced');
   await page.click('#dismissUpdate');

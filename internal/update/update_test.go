@@ -2,8 +2,12 @@ package update
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -139,6 +143,79 @@ func TestInvalidManifest(t *testing.T) {
 		m := fixture(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
 		if _, _, err := m.check("1.0.9"); err == nil {
 			t.Fatal(body)
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func TestWindowsInstallerRedirectAndRetry(t *testing.T) {
+	const original = "https://github.com/owner/repo/releases/download/v1.0.17/YingShi-1.0.17-Windows-x64-Setup.exe"
+	const data = "windows fixture"
+	for _, shouldRecover := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recover=%v", shouldRecover), func(t *testing.T) {
+			m := New("1.0.16")
+			m.platform, m.state.Configured, m.state.Phase = "windows-x64", true, "available"
+			m.pending = installer{URL: original, Size: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(data)))}
+			var starts, assets int
+			m.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.String() == original {
+					starts++
+					return &http.Response{StatusCode: 302, Header: http.Header{"Location": {fmt.Sprintf("https://release-assets.githubusercontent.com/file?signature=private%d", starts)}}, Body: http.NoBody, Request: r}, nil
+				}
+				assets++
+				if r.URL.Query().Get("signature") != fmt.Sprintf("private%d", assets) {
+					t.Error("reused a signed redirect instead of the release URL")
+				}
+				if !shouldRecover || assets == 1 {
+					return nil, &net.DNSError{Name: r.URL.Hostname(), Err: "no such host"}
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data)), ContentLength: int64(len(data)), Request: r}, nil
+			})
+			var opened string
+			m.open = func(path string) error { opened = path; return nil }
+			if _, err := m.Run("install", nil); err != nil {
+				t.Fatal(err)
+			}
+			if shouldRecover {
+				state := waitState(t, m, "opened")
+				if filepath.Base(opened) != "YingShi-Setup.exe" || state.ManualURL != "" {
+					t.Fatal(state, opened)
+				}
+				defer os.RemoveAll(filepath.Dir(opened))
+			} else {
+				state := waitState(t, m, "available")
+				if opened != "" || state.ManualURL != original || !strings.Contains(state.Message, "release-assets.githubusercontent.com") ||
+					!strings.Contains(state.Message, "域名解析失败") || strings.Contains(state.Message, "private") {
+					t.Fatal(state)
+				}
+			}
+			if starts != 2 || assets != 2 {
+				t.Fatalf("starts=%d assets=%d", starts, assets)
+			}
+		})
+	}
+}
+
+func TestInstallerRejectsDowngradeAndCertificateErrors(t *testing.T) {
+	for _, redirect := range []bool{false, true} {
+		m := New("1.0.16")
+		m.state.Configured, m.state.Phase = true, "available"
+		m.pending = installer{URL: "https://example.org/installer.exe"}
+		calls := 0
+		m.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if redirect {
+				return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"http://example.org/installer.exe"}}, Body: http.NoBody, Request: r}, nil
+			}
+			return nil, &tls.CertificateVerificationError{Err: errors.New("untrusted")}
+		})
+		m.Run("install", nil)
+		state := waitState(t, m, "available")
+		if calls != 1 || state.ManualURL != "" || state.Message == "" {
+			t.Fatal(calls, state)
 		}
 	}
 }

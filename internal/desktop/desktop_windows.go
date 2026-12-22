@@ -21,10 +21,12 @@ import (
 // fullscreen, host the libVLC video surface directly and exits when closed.
 
 var (
-	shellUser32 = syscall.NewLazyDLL("user32.dll")
-	shellKernel = syscall.NewLazyDLL("kernel32.dll")
-	shellOle32  = syscall.NewLazyDLL("ole32.dll")
-	shellGdi32  = syscall.NewLazyDLL("gdi32.dll")
+	shellUser32               = syscall.NewLazyDLL("user32.dll")
+	shellKernel               = syscall.NewLazyDLL("kernel32.dll")
+	shellOle32                = syscall.NewLazyDLL("ole32.dll")
+	shellGdi32                = syscall.NewLazyDLL("gdi32.dll")
+	shellDwm                  = syscall.NewLazyDLL("dwmapi.dll")
+	procDwmSetWindowAttribute = shellDwm.NewProc("DwmSetWindowAttribute")
 
 	procShellRegisterClassExW = shellUser32.NewProc("RegisterClassExW")
 	procShellCreateWindowExW  = shellUser32.NewProc("CreateWindowExW")
@@ -56,10 +58,11 @@ var (
 const (
 	shellClassName = "YingShiMainWindow"
 
-	wmSize     = 0x0005
-	wmSetFocus = 0x0007
-	wmClose    = 0x0010
-	wmDestroy  = 0x0002
+	wmThemeChanged = 0x031A
+	wmSize         = 0x0005
+	wmSetFocus     = 0x0007
+	wmClose        = 0x0010
+	wmDestroy      = 0x0002
 
 	wsOverlappedWindow = 0x00CF0000
 	wsCaption          = 0x00C00000
@@ -125,6 +128,32 @@ var (
 	shellSavedBounds shellRect
 )
 
+// Keep the native caption buttons, snap layouts and resize handles. Windows
+// versions without per-window colors fall back to the dark-frame attribute.
+func styleWindowFrame(hwnd uintptr) {
+	if procDwmSetWindowAttribute.Find() != nil {
+		return
+	}
+	const (
+		darkMode       = 20
+		legacyDarkMode = 19
+		borderColor    = 34
+		captionColor   = 35
+		textColor      = 36
+		noBorder       = 0xfffffffe // DWMWA_COLOR_NONE
+	)
+	set := func(attribute uintptr, value uint32) bool {
+		hr, _, _ := procDwmSetWindowAttribute.Call(hwnd, attribute, uintptr(unsafe.Pointer(&value)), unsafe.Sizeof(value))
+		return int32(hr) >= 0
+	}
+	if !set(darkMode, 1) {
+		set(legacyDarkMode, 1)
+	}
+	set(borderColor, noBorder)
+	set(captionColor, 0x00200e09) // COLORREF for the page background #090e20
+	set(textColor, 0x00fff7f4)
+}
+
 // Run creates the application window, loads the page in an embedded WebView2
 // and blocks until the window is closed.
 func Run(address string) {
@@ -137,7 +166,7 @@ func Run(address string) {
 	className, _ := syscall.UTF16PtrFromString(shellClassName)
 	title, _ := syscall.UTF16PtrFromString("好看视频")
 	cursor, _, _ := procShellLoadCursorW.Call(0, idiApplication)
-	brush, _, _ := procShellCreateSolidBrush.Call(uintptr(0x00171210)) // #101217 in BGR
+	brush, _, _ := procShellCreateSolidBrush.Call(uintptr(0x00200e09)) // #090e20 in BGR
 	var icon uintptr
 	if iconPath, err := syscall.UTF16PtrFromString(filepath.Join(apppaths.ResourceRoot, "web", "assets", "app-icon.ico")); err == nil {
 		if loaded, _, _ := procShellLoadImageW.Call(0, uintptr(unsafe.Pointer(iconPath)), imageIcon, 0, 0, lrLoadFromFile); loaded != 0 {
@@ -180,6 +209,7 @@ func Run(address string) {
 	shellMu.Lock()
 	shellWindow = hwnd
 	shellMu.Unlock()
+	styleWindowFrame(hwnd)
 	procShellShowWindow.Call(hwnd, swShow)
 	procShellUpdateWindow.Call(hwnd)
 
@@ -205,6 +235,9 @@ func Run(address string) {
 	if !webView.Embed(hwnd) {
 		fmt.Fprintln(os.Stderr, "WebView2 初始化失败")
 		return
+	}
+	if webView.HasCapability(edge.BackgroundColor) {
+		webView.SetBackgroundColour(0x09, 0x0e, 0x20, 0xff)
 	}
 	shellMu.Lock()
 	shellWebView = webView
@@ -298,6 +331,8 @@ func Fullscreen(active bool) bool {
 
 var shellWindowProc = syscall.NewCallback(func(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	switch message {
+	case wmThemeChanged:
+		styleWindowFrame(hwnd)
 	case wmSize:
 		if webView := webViewValue(); webView != nil {
 			webView.Resize()

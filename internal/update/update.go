@@ -3,11 +3,13 @@ package update
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +30,8 @@ const maxInstaller = 1 << 30
 // Both the original mirror and GitHub use versioned installer names.
 var packageName = regexp.MustCompile(`^(?:好看视频|YingShi)-([0-9]+\.[0-9]+\.[0-9]+)-(macos-arm64\.dmg|macos-x64\.dmg|Windows-x64-Setup\.exe)$`)
 
+var errRedirect = errors.New("更新地址重定向无效")
+
 type State struct {
 	Current    string `json:"current"`
 	Latest     string `json:"latest"`
@@ -36,6 +40,7 @@ type State struct {
 	Message    string `json:"message"`
 	Notes      string `json:"notes"`
 	Progress   *int   `json:"progress"`
+	ManualURL  string `json:"manual_url,omitempty"`
 }
 
 type installer struct {
@@ -63,7 +68,7 @@ func New(current string) *Manager {
 		platform: platform, address: manifestURL, open: openInstaller,
 		client: http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 || !validURL(req.URL) {
-				return errors.New("更新地址重定向无效")
+				return errRedirect
 			}
 			return nil
 		}},
@@ -74,23 +79,78 @@ func validURL(u *url.URL) bool {
 	return u != nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
 
-func (m *Manager) get(address string, timeout time.Duration) (*http.Response, error) {
+// Never display signed redirect URLs or proxy credentials in the UI.
+type connectionError struct{ message string }
+
+func (e *connectionError) Error() string { return e.message }
+
+func requestError(label, host string, err error) error {
+	if errors.Is(err, errRedirect) {
+		return errRedirect
+	}
+	var target *url.Error
+	if errors.As(err, &target) {
+		if u, parseErr := url.Parse(target.URL); parseErr == nil && validURL(u) {
+			host = u.Hostname()
+		}
+	}
+	var cert *tls.CertificateVerificationError
+	var dns *net.DNSError
+	var network net.Error
+	reason := "连接失败，请检查网络或代理设置"
+	switch {
+	case errors.As(err, &cert):
+		return fmt.Errorf("%s（%s）证书验证失败，已停止更新", label, host)
+	case errors.As(err, &dns):
+		reason = "域名解析失败，请检查 DNS 或代理设置"
+	case errors.As(err, &network) && network.Timeout():
+		reason = "连接超时，请检查网络或代理设置"
+	}
+	return &connectionError{fmt.Sprintf("%s（%s）%s", label, host, reason)}
+}
+
+func (m *Manager) get(address string, download bool) (*http.Response, error) {
 	req, err := http.NewRequest(http.MethodGet, address, nil)
 	if err != nil || !validURL(req.URL) {
 		return nil, errors.New("更新地址必须使用 HTTPS")
 	}
 	req.Header.Set("Cache-Control", "no-cache")
 	client := m.client
-	client.Timeout = timeout
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, errors.New("连接更新服务器失败，请检查网络后重试")
+	client.Timeout = 15 * time.Second
+	label := "版本服务器"
+	if download {
+		label = "安装包下载服务器"
+		client.Timeout = 30 * time.Minute
+		if client.Transport == nil {
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+			transport.ResponseHeaderTimeout = 20 * time.Second
+			transport.DisableKeepAlives = true
+			configureInstallerProxy(transport)
+			client.Transport = transport
+		}
 	}
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("更新服务器返回 HTTP %d，请稍后重试", resp.StatusCode)
+	// Retry only before receiving the installer body. Restart from the
+	// manifest URL so GitHub can issue a fresh signed asset redirect.
+	for attempt := 0; ; attempt++ {
+		resp, err := client.Do(req)
+		if err != nil {
+			failure := requestError(label, req.URL.Hostname(), err)
+			var connection *connectionError
+			if !download || attempt > 0 || !errors.As(failure, &connection) {
+				return nil, failure
+			}
+		} else if resp.StatusCode == http.StatusOK {
+			return resp, nil
+		} else {
+			resp.Body.Close()
+			code := resp.StatusCode
+			if !download || attempt > 0 || (code != 408 && code != 502 && code != 503 && code != 504) {
+				return nil, fmt.Errorf("%s（%s）返回 HTTP %d，请稍后重试", label, resp.Request.URL.Hostname(), code)
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
-	return resp, nil
 }
 
 func versionParts(version string) ([]int, error) {
@@ -110,7 +170,7 @@ func versionParts(version string) ([]int, error) {
 }
 
 func (m *Manager) check(current string) (installer, string, error) {
-	resp, err := m.get(m.address+"?_="+strconv.FormatInt(time.Now().UnixNano(), 10), 15*time.Second)
+	resp, err := m.get(m.address+"?_="+strconv.FormatInt(time.Now().UnixNano(), 10), false)
 	if err != nil {
 		return installer{}, "", err
 	}
@@ -198,11 +258,16 @@ func (m *Manager) Run(action string, shutdown func()) (State, error) {
 			return m.state, errors.New("请先检查新版本")
 		}
 		m.state.Phase, m.state.Message, m.state.Progress = "downloading", "", nil
+		m.state.ManualURL = ""
 		go func(item installer) {
 			err := m.install(item)
 			m.mu.Lock()
 			if err != nil {
 				m.state.Phase, m.state.Message = "available", err.Error()
+				var connection *connectionError
+				if errors.As(err, &connection) {
+					m.state.ManualURL = item.URL
+				}
 			} else {
 				m.state.Phase = "opened"
 			}
@@ -218,7 +283,7 @@ func (m *Manager) Run(action string, shutdown func()) (State, error) {
 }
 
 func (m *Manager) install(item installer) error {
-	resp, err := m.get(item.URL, 30*time.Minute)
+	resp, err := m.get(item.URL, true)
 	if err != nil {
 		return err
 	}
