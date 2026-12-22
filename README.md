@@ -103,6 +103,8 @@ git push origin v1.0.8
 
 tag 决定安装包文件名、安装程序版本、macOS 应用版本和应用设置中显示的版本。Actions 构建 Windows x64、macOS arm64 和 macOS x64，校验 DMG，并在 Windows runner 上静默安装 EXE、检查内置运行时。所有任务通过后，三个安装包、各自的 SHA-256 文件和一份 [version.json](https://github.com/zyzyzy523/yingshi/releases/latest/download/version.json) 会上传到同名 GitHub Release。Linux 通过浏览器运行，当前发布矩阵覆盖原生桌面版本。
 
+如果构建失败后修复了工作流，可以在 GitHub 的「Actions → Build release installers → Run workflow」中选择 `main`，填入已有标签（如 `v1.0.16`）。工作流会使用该标签的源码重建三个平台的安装包，保留原标签。成功后会更新同名 Release 的附件。
+
 ### 同步应用更新
 
 桌面版启动时和点击「系统设置 → 检查更新」时会读取 [原更新地址](https://boxtest.s3.bitiful.net/dist/version.json)，按本机平台比较版本号。发现新版后，用户可以点击「更新到最新版」。应用会核对安装包的大小和 SHA-256，校验通过后打开安装包并退出。
