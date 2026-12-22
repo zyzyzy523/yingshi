@@ -213,7 +213,7 @@ let sniffedContainer = '', pictureTimer = null, pictureFrame = null, pictureSeen
 let historyLastSaved = 0, historyStamp = 0, historyWrite = Promise.resolve();
 let historyItems = [], historyLoadSeq = 0;
 const noSkip={enabled:true,intro:0,outro:0},skipCache=new Map();
-let skipPrefs={...noSkip},introSkipped=false,outroSkipped=false,skipBoundsWarned=false,playbackLive=null;
+let skipPrefs={...noSkip},introSkipped=false,skipBoundsWarned=false,playbackLive=null;
 let settingsEditing=null,settingsData=null,settingsEditorSeq=0;
 let originalIsHls=false;
 
@@ -227,7 +227,7 @@ async function loadSkipSettings(record,epoch=playingEpoch){
     if(epoch===playingEpoch)skipPrefs={...data.effective};
   }catch(error){if(epoch===playingEpoch){skipPrefs={...noSkip};note('播放设置读取失败：'+error.message);}}
 }
-function applySkips(ended=false){
+function applySkips(){
   if(!playbackRecord || playbackRecord.kind==='embed' || playbackLive===true || !skipPrefs.enabled)return;
   const duration=video.duration;if(!Number.isFinite(duration) || duration<=0)return;
   const intro=Number(skipPrefs.intro)||0,outro=Number(skipPrefs.outro)||0;
@@ -238,20 +238,30 @@ function applySkips(ended=false){
     introSkipped=true;
     if(intro>0 && video.currentTime<intro-.25){video.currentTime=intro;status('已跳过片头 · '+clockTime(intro));}
   }
-  if(outro>0 && !outroSkipped && playbackRecord.started && !video.seeking && (!video.paused || ended) && video.currentTime>=duration-outro){
-    outroSkipped=true;skipEnding(playingEpoch);
-  }
+  if(outro>0 && !video.seeking && !video.paused && video.currentTime>=duration-outro)finishEpisode(true);
 }
-async function skipEnding(epoch){
-  const record=playbackRecord;if(!record || epoch!==playingEpoch)return;
-  record.completed=true;saveHistory();video.pause();
-  const index=record.kind==='source'?lines.findIndex(line=>line.source===record.source && line.flag===record.flag && line.episodes.some(e=>e.id===record.episode_id)):-1;
-  const line=lines[index],position=line?.episodes.findIndex(e=>e.id===record.episode_id),next=line?.episodes[(position ?? -1)+1];
-  if(position>=0 && next){
-    $('line').value=String(index);selectEpisode(line,next);
-    status('已跳过片尾，正在播放 '+next.name+'…');await resolveEpisode(line,next);
-  }else{
-    video.currentTime=video.duration;video.pause();status('已跳过片尾，本集播放完成。');
+function finishEpisode(skipped=false){
+  const record=playbackRecord,state=routeAttempt;
+  if(!record?.started || record.completed || playbackLive===true || record.kind==='embed')return;
+  if(record.kind==='source'){
+    // The viewer may be browsing a different line. Only advance the active session.
+    if(!currentRoute(state) || state.epoch!==playingEpoch || state.finished || state.switching || state.missing?.timer)return;
+    const next=nextEpisode(state.line,state.entry);
+    if(next){
+      record.completed=true;
+      $('line').value=String(lines.indexOf(state.line));selectEpisode(state.line,next);
+      // resolveEpisode stops the current session and saves its completed history.
+      return resolveEpisode(state.line,next);
+    }
+    $('resumeLine').hidden=true;
+  }
+  if(skipped){
+    record.completed=true;
+    video.pause();video.currentTime=video.duration;saveHistory();
+    status('已跳过片尾，本集播放完成。');
+  }else if(record.kind==='source'){
+    record.completed=true;
+    status('本集播放完成。');
   }
 }
 function hideEpisodeTooltip(){$('episodeTooltip').hidden=true;}
@@ -281,7 +291,7 @@ function fillSkipForm(){
     specific && !settingsData.video?'当前影片尚未单独设置，正在使用全局默认值。':'';
 }
 async function updateActiveSkip(){
-  skipCache.clear();introSkipped=false;outroSkipped=false;skipBoundsWarned=false;
+  skipCache.clear();introSkipped=false;skipBoundsWarned=false;
   const epoch=playingEpoch;
   if(playbackRecord){
     await loadSkipSettings(playbackRecord,epoch);
@@ -1090,19 +1100,32 @@ function episodeNumber(name){
   for(const char of chinese[1]){if(char in units){total+=(digit || 1)*units[char];digit=0;}else digit=digits[char];}
   return total+digit;
 }
+const episodeExtra=/预告|花絮|解说|片段|试看|彩蛋|trailer|preview/i;
+const normalizeEpisode=name=>String(name || '').normalize('NFKC').toLowerCase().replace(/\s+/g,'');
+const episodeLanguage=name=>normalizeEpisode(name).replace(/普通话/g,'国语').match(/国语|粤语|英语|日语|韩语|原声|原音/g)?.join() || '';
+function compatibleEpisodes(origin,target,line){
+  const wanted=episodeLanguage(target.name) || episodeLanguage(origin.flag);
+  const extra=episodeExtra.test(target.name),language=episodeLanguage(line.flag);
+  return line.episodes.filter(e=>episodeExtra.test(e.name)===extra && (episodeLanguage(e.name) || language)===wanted);
+}
+function nextEpisode(line,entry){
+  if(line.episodes.length<2 || episodeExtra.test(entry.name))return null;
+  const entries=compatibleEpisodes(line,entry,line);
+  const index=entries.indexOf(entry);
+  if(index<0)return null;
+  // Keep the source order for named chapters unless numbering shows newest first.
+  const first=episodeNumber(entries[0].name),last=episodeNumber(entries[entries.length-1].name);
+  const descending=first!==null && last!==null && first>last;
+  return entries[index+(descending?-1:1)];
+}
 function matchingEpisode(state,line){
-  const normalize=name=>String(name || '').normalize('NFKC').toLowerCase().replace(/\s+/g,'');
-  const extra=/预告|花絮|解说|片段|试看|彩蛋|trailer|preview/i;
-  const language=name=>normalize(name).replace(/普通话/g,'国语').match(/国语|粤语|英语|日语|韩语|原声|原音/g)?.join() || '';
-  const wanted=language(state.target.name) || language(state.origin.flag);
-  const candidates=line.episodes.filter(e=>extra.test(state.target.name)===extra.test(e.name) &&
-    (language(e.name) || language(line.flag))===wanted);
-  const name=normalize(state.target.name),exact=candidates.filter(e=>normalize(e.name)===name);
+  const candidates=compatibleEpisodes(state.origin,state.target,line);
+  const name=normalizeEpisode(state.target.name),exact=candidates.filter(e=>normalizeEpisode(e.name)===name);
   if(name && exact.length===1)return exact[0];
   const number=episodeNumber(state.target.name);
   if(number!==null){const numbered=candidates.filter(e=>episodeNumber(e.name)===number);return numbered.length===1?numbered[0]:null;}
   return state.origin.episodes.length===1 && line.episodes.length===1 && candidates.length===1 && episodeNumber(line.episodes[0].name)===null &&
-    !extra.test(state.target.name) && !extra.test(line.episodes[0].name)?line.episodes[0]:null;
+    !episodeExtra.test(state.target.name) && !episodeExtra.test(line.episodes[0].name)?line.episodes[0]:null;
 }
 function armRouteStartup(epoch){
   const state=routeAttempt;
@@ -1288,7 +1311,7 @@ async function stop({preserveRoute=false,preserveFullscreen=false}={}) {
   clearTimeout(directStartupTimer);directStartupTimer=null;
   const epoch=++playingEpoch; $('resumePlayback').hidden=true;
   seekPreview.reset();audioSettings.reset();
-  hideEpisodeTooltip();introSkipped=false;outroSkipped=false;skipBoundsWarned=false;playbackLive=null;
+  hideEpisodeTooltip();introSkipped=false;skipBoundsWarned=false;playbackLive=null;
   clearTimeout(jobHeartbeat);jobHeartbeat=null;
   clearTimeout(pictureTimer);pictureTimer=null;
   if(pictureFrame!==null)video.cancelVideoFrameCallback?.(pictureFrame);pictureFrame=null;pictureSeen=false;
@@ -1630,7 +1653,7 @@ video.addEventListener('playing',()=>{
   resumeProgress();
   if(playbackRecord){
     const first=!playbackRecord.started;
-    playbackRecord.started=true;saveHistory();
+    playbackRecord.started=true;playbackRecord.completed=false;saveHistory();
     if(first && playbackRecord.kind==='source' && routeAttempt?.line!==lines[Number($('line').value)])updateLineResume();
   }
   watchPicture(playingEpoch);$('resumePlayback').hidden=true;
@@ -1639,7 +1662,10 @@ video.addEventListener('playing',()=>{
   renderDownload();
 });
 video.addEventListener('timeupdate',()=>{if(Date.now()-historyLastSaved>=10000)saveHistory();});
-video.addEventListener('timeupdate',()=>applySkips());video.addEventListener('ended',()=>applySkips(true));
+video.addEventListener('timeupdate',()=>applySkips());
+video.addEventListener('ended',()=>{
+  if(nativeController?.active?nativeController.ended:browserVideo.ended)finishEpisode();
+});
 for(const event of ['pause','seeked','ended'])video.addEventListener(event,()=>saveHistory());
 for(const event of ['loadedmetadata','durationchange'])video.addEventListener(event,()=>{resumeProgress();applySkips();});
 document.addEventListener?.('visibilitychange',()=>{if(document.visibilityState==='hidden')saveHistory(true);});

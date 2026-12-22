@@ -101,6 +101,8 @@ class Spider:
             return {'list':[{**v,'vod_play_from':'$$$'.join(flags),'vod_play_url':'$$$'.join(paths)}]}
         episodes = ['第%d集$http://127.0.0.1:${port}/test.%s?ep=%d' %
                     (i,'m3u8' if i%2==1 else 'mp4',i) for i in range(1,25)]
+        if ids[0] == 'autonext':
+            return {'list':[{**v,'vod_play_from':'测试源$$$备用线路','vod_play_url':'$$$'.join(['#'.join(episodes)]*2)}]}
         return {'list':[{**v,'vod_play_from':'测试源','vod_play_url':'#'.join(episodes)}]}
     def playerContent(self,flag,id,vip): return {'url':id.replace('fault=single','fault=always'),'parse':0}
 `);
@@ -152,6 +154,68 @@ async function verifyMissingParts(page, address) {
   assert.deepEqual(attempts,['主线路','主线路']);
   await page.close();
   console.log('VOD fragment retry, language matching, resume and bounded fallback passed');
+}
+
+async function verifyAutoNext(page,address) {
+  const plays=[],completed=[];
+  page.on('request',req=>{
+    if(req.method()!=='POST')return;
+    if(req.url().endsWith('/api/query') && req.postDataJSON().action==='play'){
+      const {flag,id}=req.postDataJSON().params;
+      plays.push([flag,Number(new URL(id).searchParams.get('ep'))]);
+    }
+    if(req.url().endsWith('/api/history')){
+      const item=req.postDataJSON();
+      if(item.duration && item.position===item.duration)completed.push(item.episode_name);
+    }
+  });
+  page.setDefaultTimeout(12000);
+  await page.goto(address);
+  await page.waitForSelector('.card');
+  await page.evaluate(async()=>{
+    browserVideo.muted=true;
+    window.naturalEnds=[];
+    browserVideo.addEventListener('ended',()=>window.naturalEnds.push(playbackRecord?.episode_name),true);
+    await openDetail({_sourceKey:'demo',vod_id:'autonext',vod_name:'连播测试'});
+  });
+  const playing=n=>page.waitForFunction(n=>playbackRecord?.episode_name==='第'+n+'集' &&
+    playbackRecord.started && !video.paused && video.currentTime>.15,n);
+  const nearEnd=()=>page.evaluate(()=>{video.currentTime=video.duration-.7;});
+  await page.click('#episodes button:nth-child(20)');
+  await playing(20);
+  await page.evaluate(()=>video.pause());
+  await page.selectOption('#line','1');
+  assert.deepEqual(plays,[['测试源',20]]);
+  await page.evaluate(()=>video.play());
+  await nearEnd();
+  await playing(21);
+  assert.equal(await page.inputValue('#line'),'0');
+  assert.equal(await page.innerText('#episodes .active'),'第21集');
+  assert.equal(await page.innerText('#episodePages .active'),'21-24集');
+  assert.ok(completed.includes('第20集'));
+  await page.evaluate(()=>{skipPrefs={enabled:false,intro:0,outro:5};});
+  await nearEnd();
+  await playing(22);
+  await page.evaluate(()=>{skipPrefs={enabled:true,intro:0,outro:5};video.currentTime=video.duration-4;});
+  await playing(23);
+  await nearEnd();
+  await playing(24);
+  await nearEnd();
+  await page.waitForFunction(()=>browserVideo.ended && playbackRecord?.completed);
+  assert.deepEqual(plays,[20,21,22,23,24].map(n=>['测试源',n]));
+  assert.deepEqual(await page.evaluate(()=>window.naturalEnds),['第20集','第21集','第23集','第24集']);
+  assert.deepEqual(await page.evaluate(()=>{
+    const next=(names,i)=>{
+      const episodes=names.map(name=>({name}));
+      return nextEpisode({flag:'A',episodes},episodes[i])?.name ?? null;
+    };
+    return [next(['第三集','第二集','第一集'],2),next(['第三集','第二集','第一集'],0),
+      next(['第1集','预告','第2集'],0),next(['HD国语','HD粤语'],0),next(['上篇','下篇'],0),
+      next(['第1集','第2集','大结局'],1)];
+  }),['第二集',null,'第2集',null,'下篇','大结局']);
+  await page.evaluate(()=>stop());
+  await page.close();
+  console.log('Auto-next across pages, MP4/HLS, skip preferences, last episode and line selection passed');
 }
 
 async function verify(page, address) {
@@ -632,6 +696,7 @@ async function run() {
     const address=await running.address;
     browser=await chromium.launch({channel:'chrome',headless:true,args:['--autoplay-policy=no-user-gesture-required']});
     await verifyMissingParts(await browser.newPage(),address);
+    await verifyAutoNext(await browser.newPage(),address);
     await verifyUpdates(await browser.newPage(),address);
     await verify(await browser.newPage({viewport:{width:1280,height:800}}),address);
     if(process.platform==='darwin')await verifyHEVC(await browser.newPage(),address);
