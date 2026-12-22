@@ -100,6 +100,63 @@ $('bufferMultiplier').onchange=async event=>{
     $('bufferNotice').textContent=error.message;
   }finally{input.disabled=false;}
 };
+// Browser PiP stays with the media element. VLC moves its decoder surface
+// into a floating native window, retaining the current audio track and clock.
+function browserPiPActive(){
+  return document.pictureInPictureElement===browserVideo || browserVideo.webkitPresentationMode==='picture-in-picture';
+}
+function inPiP(){
+  return nativeController?.active?nativeController.pip:browserPiPActive();
+}
+function renderPiP(){
+  const native=nativeController?.active,active=inPiP();
+  const supported=native || (document.pictureInPictureEnabled && browserVideo.requestPictureInPicture) ||
+    browserVideo.webkitSupportsPresentationMode?.('picture-in-picture');
+  const ready=active || (supported && video.videoWidth>0 && $('parserFrame').hidden && playbackRecord);
+  const shared=Boolean(desktopControls.media);
+  const label=active?'退出画中画':'画中画';
+  for(const button of [$('nativePiP'),$('browserPiP')]){
+    button.hidden=!ready || (button===$('nativePiP'))!==shared;
+    button.title=label;
+    button.setAttribute('aria-label',label);
+    button.setAttribute('aria-pressed',String(active));
+  }
+  $('browserPiP').querySelector('span').textContent=label;
+  $('pipPlaceholder').hidden=!active;
+}
+async function exitBrowserPiP(){
+  if(document.pictureInPictureElement===browserVideo)await document.exitPictureInPicture();
+  else if(browserVideo.webkitPresentationMode==='picture-in-picture')browserVideo.webkitSetPresentationMode('inline');
+}
+async function togglePiP(){
+  const epoch=playingEpoch;
+  try{
+    if(nativeController?.active){
+      if(nativeController.fullscreenActive)await nativeController.fullscreen(false);
+      if(epoch===playingEpoch && nativeController.active)nativeController.setPiP(!nativeController.pip);
+    }else if(browserPiPActive()){
+      await exitBrowserPiP();
+    }else if(browserVideo.videoWidth){
+      if(document.pictureInPictureEnabled && browserVideo.requestPictureInPicture)await browserVideo.requestPictureInPicture();
+      else browserVideo.webkitSetPresentationMode('picture-in-picture');
+      if(epoch!==playingEpoch)await exitBrowserPiP();
+      else if(browserFullscreenActive())await toggleBrowserFullscreen(false);
+    }
+  }catch{
+    if(epoch===playingEpoch)status('画中画切换失败，请检查系统或浏览器是否允许画中画。');
+  }finally{renderPiP();}
+}
+$('nativePiP').onclick=$('browserPiP').onclick=$('pipReturn').onclick=togglePiP;
+for(const name of ['playing','loadeddata','resize','emptied','pipchange','enterpictureinpicture','leavepictureinpicture','webkitpresentationmodechanged']){
+  browserVideo.addEventListener(name,renderPiP);
+}
+window.addEventListener('leavevlcpip',()=>{if(nativeController?.pip)nativeController.setPiP(false);});
+window.addEventListener('togglevlcpip',()=>{if(nativeController?.pip)desktopControls.pause.click();});
+window.addEventListener('keydown',event=>{
+  if(event.key==='Escape' && nativeController?.pip && !document.querySelector('dialog[open]')){
+    event.preventDefault();nativeController.setPiP(false);
+  }
+});
 const fullscreenButton = $('browserFullscreen');
 const speedControls=document.querySelectorAll('select[data-speed]');
 const speeds=[0.5,0.75,1,1.25,1.5,1.75,2,2.5,3];
@@ -151,6 +208,7 @@ function syncDesktopFullscreen(active){
   if(shared)desktopControls.setFullscreen(desktopFullscreen);
 }
 async function changeBrowserFullscreen(active){
+  if(active && browserPiPActive())await exitBrowserPiP();
   if(window.desktopApp?.setFullscreen){
     const state=await window.desktopApp.setFullscreen(active);
     syncDesktopFullscreen(state.fullscreen);
@@ -571,7 +629,7 @@ async function init() {
   if(!mobileViewer)refreshDownloads();
   for(const id of ['settings','advanced','sourceManage','footerSources'])if($(id))$(id).hidden=mobileViewer;
   sourceDirectory=data.source_directory || '';
-  $('quitApp').hidden=!data.desktop;
+  $('quitApp').hidden=!data.desktop || appPlatform==='darwin';
   $('mode').options[1].disabled = !data.ffmpeg;
   applyPlaybackPolicy();
   $('capability').textContent = desktopPlaybackEnabled() || desktopShell?'内置播放器':video.canPlayType('video/mp4; codecs="hvc1.1.6.L153.B0"') ? '支持 HEVC 播放' : '可切换 H.264 兼容播放';
@@ -1204,7 +1262,7 @@ function observeVODPart(epoch,missing,confirmed=false){
     if(!currentRoute(state) || epoch!==playingEpoch || state.missing!==failure)return;
     const paused=seekPreview.holding?!seekPreview.resumeWhenReady:video.paused;
     if(playbackRecord?.started && !video.ended && !(nativeController?.active && nativeController.ended) &&
-        (document.hidden || paused || Math.abs(video.currentTime-failure.position)>.1)){
+        ((document.hidden && !inPiP()) || paused || Math.abs(video.currentTime-failure.position)>.1)){
       failure.position=video.currentTime;
       failure.timer=setTimeout(check,1500);
       return;
@@ -1269,6 +1327,7 @@ async function resolveEpisode(line,e,saved=null,retry=null) {
   const state=retry || {origin:line,target:e,tried:new Set(),errors:[],resume:saved?historyPosition(saved):0,
     mode:$('mode').value,detail:detailRequest,context:request};
   routeAttempt=state;state.line=line;state.entry=e;state.selection=++episodeRequest;state.finished=false;state.switching=false;state.tried.add(line);
+  state.pip=Boolean(nativeController?.pip || state.pip);
   const selection=state.selection;
   let phase='地址解析';
   try {
@@ -1319,12 +1378,14 @@ async function stop({preserveRoute=false,preserveFullscreen=false}={}) {
   if(hls){hls.destroy();hls=null;}
   if(cancelMediaInit){const cancel=cancelMediaInit;cancelMediaInit=null;cancel();}
   if(dash){dash.reset();dash=null;}
+  const pipStopped=browserPiPActive()?exitBrowserPiP().catch(()=>{}):Promise.resolve();
   const nativeStopped=nativeController?.active?nativeController.stop():Promise.resolve();video=browserVideo;
   if(desktopControls.media===browserVideo)desktopControls.hide();
   const fullscreenStopped=preserveFullscreen?Promise.resolve():toggleBrowserFullscreen(false);
   browserVideo.pause();browserVideo.removeAttribute('src');browserVideo.load();setBuffering(false);
   const old=job;job='';
-  await Promise.all([nativeStopped,fullscreenStopped,saved,old?api('/api/stop',{job:old}).catch(()=>{}):Promise.resolve()]);
+  renderPiP();
+  await Promise.all([pipStopped,nativeStopped,fullscreenStopped,saved,old?api('/api/stop',{job:old}).catch(()=>{}):Promise.resolve()]);
   return epoch;
 }
 async function sniffMedia(url,epoch) {
@@ -1384,6 +1445,8 @@ async function startMode(record=playbackRecord,resumeAt=pendingResume ?? (video.
     if(!local)pendingResume=null;
     video=nativeController.media;
     nativeController.fullscreenActive=desktopFullscreen;
+    nativeController.pip=Boolean(routeAttempt?.pip);
+    if(routeAttempt)routeAttempt.pip=false;
     const loading=nativeController.load(watchVOD(original),local?0:resumeAt,epoch);
     syncDesktopFullscreen(desktopFullscreen);
     setBuffering(true,'startup');

@@ -20,15 +20,19 @@ class VideoSeekPreview {
     video.addEventListener('loadeddata', () => this.capture());
     // A seek may complete while the window is still hidden. Wait until
     // both conditions clear, and leave picture-in-picture alone.
-    const hidden = () => document.hidden && document.pictureInPictureElement !== video &&
+    this.hidden = () => document.hidden && document.pictureInPictureElement !== video &&
       video.webkitPresentationMode !== 'picture-in-picture';
-    document.addEventListener('visibilitychange', () => {
+    const syncVisibility = () => {
       if (!this.enabled) return;
-      if (hidden()) this.holdPlayback();
+      if (this.hidden()) this.holdPlayback();
       else if (!this.pending) this.releasePlayback();
-    });
+    };
+    document.addEventListener('visibilitychange', syncVisibility);
+    for (const event of ['enterpictureinpicture','leavepictureinpicture','webkitpresentationmodechanged']) {
+      video.addEventListener(event, syncVisibility);
+    }
     video.addEventListener('play', () => {
-      if (this.enabled && (this.holding || hidden())) this.holdPlayback();
+      if (this.enabled && (this.holding || this.hidden())) this.holdPlayback();
     });
     video.addEventListener('playing', () => this.scheduleCapture());
     video.addEventListener('pause', () => {
@@ -104,7 +108,7 @@ class VideoSeekPreview {
   }
 
   releasePlayback() {
-    if (!this.holding || document.hidden) return;
+    if (!this.holding || this.hidden()) return;
     const resume = this.resumeWhenReady;
     this.holding = this.resumeWhenReady = false;
     if (resume && this.video.paused && !this.video.ended) this.resume();

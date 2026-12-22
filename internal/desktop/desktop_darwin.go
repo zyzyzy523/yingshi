@@ -23,8 +23,7 @@ func init() {
 	runtime.LockOSThread()
 }
 
-// Run shows the address in a native WKWebView window and blocks until the
-// window is closed.
+// Run keeps the application alive until quit, including while the main window is hidden.
 func Run(address string) {
 	value := C.CString(address)
 	defer C.free(unsafe.Pointer(value))

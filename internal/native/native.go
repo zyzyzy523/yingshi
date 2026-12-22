@@ -17,6 +17,7 @@ import (
 type Bounds struct {
 	X, Y, Width, Height       float64
 	Visible, Contain, Loading bool
+	PiP                       bool
 	Session                   int
 	Ratio                     float64
 	Seq                       int
@@ -26,7 +27,7 @@ type Bounds struct {
 // An empty geometry restores VLC's original aspect ratio.
 func (bounds Bounds) CropGeometry() string {
 	w, h := math.Round(bounds.Width), math.Round(bounds.Height)
-	if bounds.Contain || w < 1 || h < 1 {
+	if bounds.PiP || bounds.Contain || w < 1 || h < 1 {
 		return ""
 	}
 	return fmt.Sprintf("%.0f:%.0f", w, h)
@@ -152,6 +153,11 @@ func NewController(player Player, hub *Hub) *Controller {
 			if controller.active {
 				controller.pauseLocked(!controller.userPaused)
 			}
+		})
+	}
+	if surface, ok := player.(interface{ SetPiPExit(func(int)) }); ok {
+		surface.SetPiPExit(func(session int) {
+			hub.Publish(map[string]any{"type": "leavepip", "session": session})
 		})
 	}
 	return controller
@@ -389,6 +395,10 @@ func (controller *Controller) Bounds(bounds Bounds) error {
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	if bounds.Seq > 0 && bounds.Seq < controller.bounds.Seq {
+		return nil
+	}
+	// A delayed layout update must never reopen a detached window after stop.
+	if bounds.PiP && (bounds.Session < controller.session || (!controller.active && bounds.Session == controller.session)) {
 		return nil
 	}
 	controller.bounds = bounds

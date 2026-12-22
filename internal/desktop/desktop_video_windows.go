@@ -86,6 +86,7 @@ type videoState struct {
 	bounds      native.Bounds
 	boundsSeq   int
 	pauseToggle func()
+	pipExit     func(int)
 }
 
 var embedded = &videoState{}
@@ -129,14 +130,21 @@ func (windowsPlayer) Stop() error {
 	embedded.mu.Lock()
 	engine := embedded.engine
 	hwnd := embedded.hwnd
+	embedded.bounds.Visible, embedded.bounds.PiP = false, false
 	embedded.mu.Unlock()
+	if hwnd != 0 {
+		procShellPostMessageW.Call(hwnd, wmVideoLayout, 0, 0)
+	}
 	if engine != nil {
 		engine.Stop()
 	}
-	if hwnd != 0 {
-		procVShowWindow.Call(hwnd, swHideVideo)
-	}
 	return nil
+}
+
+func (windowsPlayer) SetPiPExit(exit func(int)) {
+	embedded.mu.Lock()
+	embedded.pipExit = exit
+	embedded.mu.Unlock()
 }
 
 func (windowsPlayer) SetPauseToggle(toggle func()) {
@@ -193,10 +201,9 @@ func (windowsPlayer) Bounds(bounds native.Bounds) error {
 	}
 	embedded.bounds = bounds
 	hwnd := embedded.hwnd
-	engine := embedded.engine
 	embedded.mu.Unlock()
 	if hwnd != 0 {
-		applyBounds(hwnd, bounds, engine)
+		procShellPostMessageW.Call(hwnd, wmVideoLayout, 0, 0)
 	}
 	return nil
 }
@@ -295,6 +302,13 @@ func (state *videoState) run(started chan struct{}) {
 func applyBounds(hwnd uintptr, bounds native.Bounds, engine *vlc.Engine) {
 	if !bounds.Visible || engine == nil {
 		procVShowWindow.Call(hwnd, swHideVideo)
+		setVideoPiP(hwnd, false)
+		return
+	}
+	setVideoPiP(hwnd, bounds.PiP)
+	engine.SetCrop(bounds.CropGeometry())
+	if pipAttached {
+		procVShowWindow.Call(hwnd, 8) // SW_SHOWNA keeps focus in the active application.
 		return
 	}
 	ratio := bounds.Ratio
@@ -303,7 +317,6 @@ func applyBounds(hwnd uintptr, bounds native.Bounds, engine *vlc.Engine) {
 	}
 	x, y := bounds.X*ratio, bounds.Y*ratio
 	width, height := bounds.Width*ratio, bounds.Height*ratio
-	engine.SetCrop(bounds.CropGeometry())
 	procVShowWindow.Call(hwnd, swShowVideo)
 	procVMoveWindow.Call(hwnd, uintptr(int32(x)), uintptr(int32(y)),
 		uintptr(int32(width)), uintptr(int32(height)), 1)
@@ -364,7 +377,7 @@ func childProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			go toggle()
 		}
 		return 0
-	case 0x0113: // WM_TIMER
+	case wmVideoLayout, 0x0113: // WM_TIMER
 		embedded.mu.Lock()
 		hwndValue := embedded.hwnd
 		bounds := embedded.bounds

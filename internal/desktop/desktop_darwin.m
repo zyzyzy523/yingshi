@@ -7,6 +7,8 @@
 
 static WKWebView* yingshiWebView = nil;
 static BOOL closing = NO;
+static NSPanel* pipWindow = nil;
+static void setVideoPiP(BOOL active);
 static void silencePlayer(void);
 
 // The system buttons and draggable title bar sit over the page background.
@@ -29,6 +31,7 @@ static void finishClosing(void) {
 static void beginClosing(void) {
     if (closing) return;
     closing = YES;
+    [pipWindow orderOut:nil];
     [yingshiWebView.window orderOut:nil];
     silencePlayer();
     [yingshiWebView pauseAllMediaPlaybackWithCompletionHandler:nil];
@@ -42,12 +45,34 @@ static void beginClosing(void) {
                    dispatch_get_main_queue(), ^{ finishClosing(); });
 }
 
+static void showMainWindow(void) {
+    if (closing) return;
+    NSWindow *window = yingshiWebView.window;
+    if (window.isMiniaturized) [window deminiaturize:nil];
+    [window makeKeyAndOrderFront:nil];
+}
+
 @interface YingshiWindowDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate>
 @end
 
 @implementation YingshiWindowDelegate
 - (BOOL)windowShouldClose:(id)sender {
-    beginClosing();
+    if (sender == pipWindow) {
+        showMainWindow();
+        [yingshiWebView evaluateJavaScript:@"window.dispatchEvent(new Event('leavevlcpip'))" completionHandler:nil];
+        return NO;
+    }
+    // Keep the web view, its playback session and the independent PiP window
+    // alive. Only an application quit should stop the event loop and server.
+    [sender orderOut:nil];
+    return NO;
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication*)sender hasVisibleWindows:(BOOL)flag {
+    // A floating player can be visible while the main window is hidden.
+    showMainWindow();
+    return NO;
+}
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender {
     return NO;
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
@@ -79,14 +104,21 @@ static char videoCrop[64] = "";
 }
 @end
 
-// The video surface is a sibling above the web content. Hit testing returns
-// nil so every click still reaches the web UI controls.
+// The embedded surface passes clicks through to the web controls. In the
+// detached window the same view handles play/pause clicks itself.
 @interface YingshiVideoView : NSView
 @end
 
 @implementation YingshiVideoView
 - (NSView*)hitTest:(NSPoint)point {
+    if (pipWindow && self == yingshiVideoView && self.window == pipWindow && NSPointInRect(point, self.frame)) return self;
     return nil;
+}
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
+- (void)mouseDown:(NSEvent*)event {
+    if (self.window == pipWindow) {
+        [yingshiWebView evaluateJavaScript:@"window.dispatchEvent(new Event('togglevlcpip'))" completionHandler:nil];
+    }
 }
 @end
 
@@ -221,6 +253,42 @@ static void ensure_video_view(void) {
     [yingshiWebView addSubview:yingshiVideoView];
 }
 
+// Move the existing decoder view between windows. No second media stream,
+// seek or audio player is needed, even for a live stream.
+static void setVideoPiP(BOOL active) {
+    if (!yingshiVideoView || active == (pipWindow && yingshiVideoView.window == pipWindow)) return;
+    if (active && !pipWindow) {
+        NSRect area = (yingshiWebView.window.screen ?: NSScreen.mainScreen).visibleFrame;
+        CGFloat width = MIN(432, NSWidth(area) * .45);
+        NSRect frame = NSMakeRect(NSMaxX(area)-width-20, NSMinY(area)+20, width, width*9/16);
+        pipWindow = [[NSPanel alloc] initWithContentRect:frame
+            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
+            backing:NSBackingStoreBuffered defer:NO];
+        pipWindow.title = @"画中画 · 单击播放或暂停";
+        pipWindow.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        pipWindow.backgroundColor = NSColor.blackColor;
+        pipWindow.level = NSFloatingWindowLevel;
+        pipWindow.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        pipWindow.hidesOnDeactivate = NO;
+        pipWindow.releasedWhenClosed = NO;
+        pipWindow.contentMinSize = NSMakeSize(240, 135);
+        pipWindow.contentAspectRatio = NSMakeSize(16, 9);
+        pipWindow.delegate = yingshiDelegate;
+        [[pipWindow standardWindowButton:NSWindowZoomButton] setHidden:YES];
+        [[pipWindow standardWindowButton:NSWindowCloseButton] setToolTip:@"返回主窗口"];
+    }
+    NSView *host = active ? pipWindow.contentView : yingshiWebView;
+    [host addSubview:yingshiVideoView];
+    if (seekOverlay) [host addSubview:seekOverlay positioned:NSWindowAbove relativeTo:yingshiVideoView];
+    yingshiVideoView.autoresizingMask = active ? NSViewWidthSizable | NSViewHeightSizable : NSViewNotSizable;
+    if (active) {
+        yingshiVideoView.frame = host.bounds;
+        [pipWindow orderFront:nil];
+    } else {
+        [pipWindow orderOut:nil];
+    }
+}
+
 static void play_on_main(const char* address, const char* cache, const char* prefetch, const char* adaptive) {
     if (closing || !vlc.instance) return;
     pthread_mutex_lock(&vlc_lock);
@@ -272,6 +340,10 @@ void YingshiVLCPlay(const char* url, const char* cache, const char* prefetch, co
 
 void YingshiVLCStop(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        [yingshiVideoView setHidden:YES];
+        [seekOverlay setHidden:YES];
+        [seekSpinner stopAnimation:nil];
+        setVideoPiP(NO);
         pthread_mutex_lock(&vlc_lock);
         if (vlc.mp) { vlc.mp_stop(vlc.mp); vlc.mp_release(vlc.mp); vlc.mp = NULL; }
         if (vlc.media) { vlc.media_release(vlc.media); vlc.media = NULL; }
@@ -380,7 +452,7 @@ static void showSeekOverlay(BOOL show) {
         label.alignment = NSTextAlignmentCenter;
         label.frame = NSMakeRect(0, 10, 144, 18);
         [seekOverlay addSubview:label];
-        [yingshiWebView addSubview:seekOverlay positioned:NSWindowAbove relativeTo:yingshiVideoView];
+        [yingshiVideoView.superview addSubview:seekOverlay positioned:NSWindowAbove relativeTo:yingshiVideoView];
         seekOverlay.hidden = YES;
     }
     if (show) {
@@ -393,7 +465,7 @@ static void showSeekOverlay(BOOL show) {
     seekOverlay.hidden = !show;
 }
 
-void YingshiVideoBounds(double x, double y, double width, double height, int visible, int loading, const char *crop) {
+void YingshiVideoBounds(double x, double y, double width, double height, int visible, int loading, int pip, const char *crop) {
     NSString *geometry = [NSString stringWithUTF8String:crop];
     dispatch_async(dispatch_get_main_queue(), ^{
         ensure_video_view();
@@ -402,10 +474,11 @@ void YingshiVideoBounds(double x, double y, double width, double height, int vis
             strlcpy(videoCrop, geometry.UTF8String, sizeof(videoCrop));
             if (vlc.mp) vlc.set_crop(vlc.mp, videoCrop);
         }
+        setVideoPiP(visible && pip);
         NSRect bounds = yingshiWebView.bounds;
         // WKWebView is flipped, so page coordinates already start at the top.
         CGFloat top = [yingshiWebView isFlipped] ? y : (bounds.size.height - y - height);
-        yingshiVideoView.frame = NSMakeRect(x, top, width, height);
+        yingshiVideoView.frame = (visible && pip) ? pipWindow.contentView.bounds : NSMakeRect(x, top, width, height);
         [yingshiVideoView setHidden:visible ? NO : YES];
         showSeekOverlay(visible && loading);
     });

@@ -259,3 +259,19 @@ body:has(#parserFrame:not([hidden])) #playbackSpeed {display:none}
 #clearHistoryDialog,#discardDownloadDialog {width:410px;padding:24px}
 #clearHistoryDialog p,#discardDownloadDialog p {margin:12px 0 22px;line-height:1.8;color:#b8c0cd;overflow-wrap:anywhere}
 #confirmClear,#confirmDiscardDownload {background:#ff989f;color:#390d10;font-weight:600}
+
+/* Keep the full transport controls available while video is detached. */
+#nativePiP {justify-content:center;flex:none}
+#nativePiP[aria-pressed=true],#browserPiP[aria-pressed=true] {color:var(--accent);background:var(--tint)}
+#pipPlaceholder {position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted);background:radial-gradient(ellipse at center,#16284a,#070d1e 75%)}
+.native-active #pipPlaceholder {bottom:64px}
+.video-wrap:not(.native-active) #pipPlaceholder {bottom:54px}
+#pipPlaceholder .icon {height:40px;width:40px;color:var(--accent);stroke-width:1.4}
+#pipReturn {border-radius:20px;padding:7px 16px;color:var(--accent);background:var(--tint)}
+@media(max-width:650px){
+  #browserPiP span {display:none}
+  .native-controls:has(#nativePiP:not([hidden])) .native-volume {display:none}
+  #browserPiP {flex:none}
+  #pipPlaceholder {gap:6px;font-size:12px}
+  #pipPlaceholder .icon {width:25px;height:25px}
+}

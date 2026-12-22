@@ -126,10 +126,11 @@ class NativeVideoController {
   this.fullscreenActive=false;this.pendingPause=null;
   this.fullscreen=async value=>{
    const previous=this.fullscreenActive,next=value===undefined?!previous:Boolean(value);
+   if(next && this.pip)this.setPiP(false);
    if(!bridge.waitForFullscreenEvent)this.setFullscreen(next);
    try{await fullscreen(next);}catch{this.setFullscreen(previous);this.status('全屏切换失败，请重试。');}
   };
-  this.active=false;this.session=0;this.state={position:0,duration:0,paused:true,width:0,height:0,volume:100,speed:1};
+  this.active=false;this.pip=false;this.session=0;this.state={position:0,duration:0,paused:true,width:0,height:0,volume:100,speed:1};
   this.metadata=false;this.started=false;this.ended=false;this.boundsTimer=null;this.pendingSeek=null;
   const owner=this;
   this.media={
@@ -191,8 +192,14 @@ class NativeVideoController {
   try{await this.bridge.load({url,start,session});if(this.active && this.session===session)this.scheduleBounds();}
   catch(error){if(this.session===session)await this.stop();throw error;}
  }
+ setPiP(active){
+  this.pip=Boolean(active && this.active);
+  this.syncBounds();
+  this.emit('pipchange');
+ }
  async stop(){
   this.active=false;
+  this.setPiP(false);
   this.pendingSeek=this.pendingPause=null;
   this.controls.hide();
   this.element.hidden=false;
@@ -240,6 +247,7 @@ class NativeVideoController {
    return;
   }
   if(!this.active || event.session!==this.session)return;
+  if(event.type==='leavepip'){this.setPiP(false);return;}
   if(this.pendingSeek && event.seekSeq!==undefined && event.seekSeq<this.pendingSeek.seq)return;
   if(event.type==='pointer'){
    this.controls.pointerDown=Boolean(event.pressed);this.controls.overControls=false;
@@ -288,13 +296,14 @@ class NativeVideoController {
   const inViewport=this.bridge.clipsToParent
    ?rect.right>0 && rect.left<window.innerWidth && rect.top+height>0 && rect.top<window.innerHeight
    :rect.top>=0 && rect.left>=0 && rect.right<=window.innerWidth+1 && rect.top+height<=window.innerHeight+1;
-  const visible=this.active && !document.hidden && !document.querySelector('dialog[open]') && rect.width>0 && height>0 && inViewport;
+  const visible=this.active && (this.pip || (!document.hidden && !document.querySelector('dialog[open]') && rect.width>0 && height>0 && inViewport));
   const loading=this.active && this.viewport.dataset.loading==='seek';
-  const value={x:rect.x,y:rect.y,width:rect.width,height,visible,loading,session:this.session,fit:this.viewport.dataset.fit};
+  const value={x:rect.x,y:rect.y,width:rect.width,height,visible,loading,pip:this.pip,session:this.session,fit:this.viewport.dataset.fit};
   const identity=JSON.stringify(value);if(identity===this.lastBounds)return;this.lastBounds=identity;
   this.bridge.bounds(value).catch(()=>{
    if(this.lastBounds!==identity)return;
    this.lastBounds=null;
+   if(this.pip){this.setPiP(false);this.status('画中画开启失败，请重试。');return;}
    if(this.active)setTimeout(this.scheduleBounds,250);
   });
  }

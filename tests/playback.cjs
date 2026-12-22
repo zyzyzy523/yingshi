@@ -478,6 +478,8 @@ async function verifyUpdates(page,address) {
   });
   await page.goto(address+'?shell=desktop');
   await page.waitForSelector('#updateBanner');
+  assert.equal(await page.locator('#quitApp').evaluate(button=>button.hidden),process.platform==='darwin',
+    'macOS uses the Dock quit command instead of the in-page quit button');
   assert.equal(await page.textContent('#updateSummary'),'发现新版本 1.0.13');
   assert.equal(checks,1);
   assert.equal(installs,0);
@@ -579,13 +581,57 @@ async function verifyHEVC(page, address) {
   console.log('macOS VLC priority and HEVC browser fallback passed');
 }
 
+async function verifyPiP(page,address) {
+  await page.goto(address);
+  await page.waitForSelector('.card');
+  await page.evaluate(async()=>{
+    browserVideo.muted=true;
+    await openDetail({_sourceKey:'demo',vod_id:'1',vod_name:'画中画测试'});
+  });
+  assert.ok(await page.isHidden('#browserPiP'));
+  await page.click('#episodes button:nth-child(2)');
+  await page.waitForFunction(()=>playbackRecord?.started && video.videoWidth>0);
+  const result=await page.evaluate(async()=>{
+    const epoch=playingEpoch;
+    let current=null,hidden=false;
+    // Headless browsers do not provide a system PiP window. Exercise the
+    // standard media-element events including a close from outside the page.
+    Object.defineProperties(document,{
+      pictureInPictureEnabled:{value:true},
+      pictureInPictureElement:{get:()=>current},
+      hidden:{get:()=>hidden}
+    });
+    browserVideo.requestPictureInPicture=async()=>{
+      current=browserVideo;browserVideo.dispatchEvent(new Event('enterpictureinpicture'));
+    };
+    document.exitPictureInPicture=async()=>{
+      current=null;browserVideo.dispatchEvent(new Event('leavepictureinpicture'));
+    };
+    renderPiP();
+    const button=$('browserPiP');
+    button.click();
+    hidden=true;document.dispatchEvent(new Event('visibilitychange'));
+    const open=[button.hidden,button.getAttribute('aria-pressed'),$('pipPlaceholder').hidden,video.paused];
+    await document.exitPictureInPicture();
+    const closed=[button.getAttribute('aria-pressed'),$('pipPlaceholder').hidden,video.paused];
+    hidden=false;document.dispatchEvent(new Event('visibilitychange'));
+    button.click();$('pipReturn').click();
+    const returned=epoch===playingEpoch && !inPiP();
+    await stop();
+    return {open,closed,returned,hidden:button.hidden};
+  });
+  assert.deepEqual(result,{open:[false,'true',false,false],closed:['false',true,true],returned:true,hidden:true});
+  await page.close();
+  console.log('Browser PiP visibility, external close and return passed');
+}
+
 async function verifyNativeSeek(page,address) {
   await page.goto(address);
   const result=await page.evaluate(async()=>{
-    let receive;
+    let receive,layout;
     const bridge={
       subscribe:callback=>{receive=callback;},
-      bounds:async()=>{},load:async()=>{},stop:async()=>{},control:async()=>{}
+      bounds:async value=>{layout=value;},load:async()=>{},stop:async()=>{},control:async()=>{}
     };
     nativeController=new NativeVideoController({bridge,element:browserVideo,controls:desktopControls,
       viewport:$('videoViewport'),status,fullscreen:async()=>{}});
@@ -596,7 +642,19 @@ async function verifyNativeSeek(page,address) {
       seeking:false,paused,buffering,width:640,height:480,frameReady:true});
     const state=()=>[video.seeking,Number($('nativeControls').querySelector('[data-native=seek]').value),
       $('videoViewport').dataset.loading || '',$('buffering').hidden];
+    playbackRecord={kind:'source',started:true};
     report(10,false);
+    $('nativePiP').click();
+    let hidden=true;
+    Object.defineProperty(document,'hidden',{get:()=>hidden});
+    nativeController.syncBounds();
+    const detached=[layout.pip,layout.visible,$('pipPlaceholder').hidden];
+    receive({type:'leavepip',session:playingEpoch-1});
+    const staleIgnored=layout.pip;
+    receive({type:'leavepip',session:playingEpoch});
+    const returned=[layout.pip,layout.visible,$('pipPlaceholder').hidden];
+    hidden=false;nativeController.syncBounds();
+    playbackRecord=null;
     await nativeController.control('seek',70);
     report(10,false);
     const oldPosition=state();
@@ -619,8 +677,11 @@ async function verifyNativeSeek(page,address) {
     report(70,false);
     bridge.control=async()=>{throw Error('control failed');};
     await nativeController.control('pause',true);
-    return {seek:[oldPosition,waiting,arrived],icons:[paused,latePlaying,resumed,latePaused,icon()]};
+    return {detached,staleIgnored,returned,seek:[oldPosition,waiting,arrived],icons:[paused,latePlaying,resumed,latePaused,icon()]};
   });
+  assert.deepEqual(result.detached,[true,true,false]);
+  assert.equal(result.staleIgnored,true);
+  assert.deepEqual(result.returned,[false,false,true]);
   assert.deepEqual(result.seek,[[true,70,'',true],[true,70,'seek',true],[false,70,'',true]]);
   const play=['▶','播放',true], pause=['Ⅱ','暂停',false];
   assert.deepEqual(result.icons,[play,play,pause,pause,pause]);
@@ -709,6 +770,7 @@ async function run() {
     await verifyUpdates(await browser.newPage(),address);
     await verify(await browser.newPage({viewport:{width:1280,height:800}}),address);
     if(process.platform==='darwin')await verifyHEVC(await browser.newPage(),address);
+    await verifyPiP(await browser.newPage(),address);
     await verifyNativeSeek(await browser.newPage(),address);
     const page=await browser.newPage();
     const checkpoint=await beginRestartDownload(page,address);

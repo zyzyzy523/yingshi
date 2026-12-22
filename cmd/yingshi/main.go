@@ -143,7 +143,7 @@ func run(desktopMode bool) error {
 	}
 	app.Shutdown = shutdown
 	if desktopMode && (runtime.GOOS == "darwin" || runtime.GOOS == "windows") {
-		// Run returns after the native window closes and owns server shutdown.
+		// The native application owns server shutdown, even with its window hidden.
 		app.Shutdown = desktop.Quit
 	}
 	serveErrors := make(chan error, 1)
@@ -165,8 +165,8 @@ func run(desktopMode bool) error {
 
 	if desktopMode {
 		desktop.Run(fmt.Sprintf("http://127.0.0.1:%d/?shell=desktop", actualPort))
-		// The macOS and Windows shells own the process until their window
-		// closes; other platforms open an external browser and keep serving
+		// The macOS and Windows shells own the process until the application
+		// quits. Other platforms open an external browser and keep serving
 		// until "退出" or a signal.
 		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 			shutdown()

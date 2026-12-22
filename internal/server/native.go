@@ -133,6 +133,7 @@ func (app *App) nativePost(route string, body map[string]any) (any, error) {
 		return map[string]any{"ok": true}, app.Native.Control(text(body["action"]), body["value"], jsonutil.Int(body["session"], 0), jsonutil.Int(body["seekSeq"], 0))
 	case "/api/native/bounds":
 		loading, _ := body["loading"].(bool)
+		pip, _ := body["pip"].(bool)
 		bounds := native.Bounds{
 			Loading: loading, Session: jsonutil.Int(body["session"], 0),
 			Contain: text(body["fit"]) != "cover",
@@ -142,6 +143,7 @@ func (app *App) nativePost(route string, body map[string]any) (any, error) {
 		}
 		if visible, ok := body["visible"].(bool); ok {
 			bounds.Visible = visible
+			bounds.PiP = visible && pip
 		}
 		return map[string]any{"ok": true}, app.Native.Bounds(bounds)
 	}
