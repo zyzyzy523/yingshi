@@ -17,7 +17,8 @@ void YingshiVLCSetVolume(int volume);
 void YingshiVLCSetRate(float rate);
 void YingshiVLCGetState(double* position, double* duration, int* paused, int* width, int* height, int* displayed);
 int YingshiVLCTakeFlags(int *percent);
-void YingshiVideoBounds(double x, double y, double width, double height, int visible, int loading, int pip, const char *crop);
+void YingshiVideoBounds(double x, double y, double width, double height, int visible, int loading, int pip, int session, const char *crop);
+void YingshiPiPProgress(int session, double position, double duration);
 */
 import "C"
 
@@ -167,8 +168,12 @@ func (player *darwinPlayer) Bounds(bounds native.Bounds) error {
 	}
 	crop := C.CString(bounds.CropGeometry())
 	defer C.free(unsafe.Pointer(crop))
-	C.YingshiVideoBounds(C.double(bounds.X), C.double(bounds.Y), C.double(bounds.Width), C.double(bounds.Height), visible, loading, pip, crop)
+	C.YingshiVideoBounds(C.double(bounds.X), C.double(bounds.Y), C.double(bounds.Width), C.double(bounds.Height), visible, loading, pip, C.int(bounds.Session), crop)
 	return nil
+}
+
+func (player *darwinPlayer) SetPiPProgress(session int, position, duration float64) {
+	C.YingshiPiPProgress(C.int(session), C.double(position), C.double(duration))
 }
 
 func (player *darwinPlayer) State() native.State {

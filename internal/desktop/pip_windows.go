@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -37,7 +38,7 @@ func createPiPHost(parent uintptr) uintptr {
 	procShellGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info)))
 	work := info.rcWork
 	w := min(640, max(320, (work.right-work.left)/3))
-	h := w*9/16 + 32
+	h := w*9/16 + pipScale(parent, 68)
 	const topmostTool = 0x00000008 | 0x00000080 // WS_EX_TOPMOST | WS_EX_TOOLWINDOW
 	hwnd, _, _ := procVCreateWindowExW.Call(topmostTool, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(title)),
 		wsCaption|wsSysMenu|wsThickFrame|0x02000000, uintptr(work.right-w-20), uintptr(work.bottom-h-20),
@@ -49,10 +50,9 @@ func createPiPHost(parent uintptr) uintptr {
 }
 
 func fitPiPChild(child uintptr) {
-	var rect shellRect
-	if ok, _, _ := procShellGetClientRect.Call(pipHost, uintptr(unsafe.Pointer(&rect))); ok != 0 {
-		procVMoveWindow.Call(child, 0, 0, uintptr(rect.right), uintptr(rect.bottom), 1)
-	}
+	rect := pipBarRect(pipHost)
+	procVMoveWindow.Call(child, 0, 0, uintptr(rect.right), uintptr(rect.top), 1)
+	invalidatePiPBar()
 }
 
 func returnFromPiP() {
@@ -70,6 +70,19 @@ func returnFromPiP() {
 
 func pipWindowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	switch message {
+	case 0x000f: // WM_PAINT
+		paintPiPBar(hwnd)
+		return 0
+	case 0x0201, 0x0200, 0x0202: // WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_LBUTTONUP
+		pipPointer(hwnd, message, lParam)
+		return 0
+	case 0x0215: // WM_CAPTURECHANGED
+		if pipDragging {
+			pipDragging = false
+			pipPendingUntil = time.Time{}
+			updatePiPClock()
+		}
+		return 0
 	case wmClose:
 		returnFromPiP()
 		return 0
@@ -117,6 +130,7 @@ func setVideoPiP(child uintptr, active bool) {
 		fitPiPChild(child)
 		procVShowWindow.Call(pipHost, 4) // SW_SHOWNOACTIVATE
 	} else {
+		resetPiPClock(-1)
 		procVShowWindow.Call(pipHost, swHideVideo)
 	}
 }

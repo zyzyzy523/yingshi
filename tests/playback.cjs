@@ -593,7 +593,11 @@ async function verifyPiP(page,address) {
   await page.waitForFunction(()=>playbackRecord?.started && video.videoWidth>0);
   const result=await page.evaluate(async()=>{
     const epoch=playingEpoch;
-    let current=null,hidden=false;
+    let current=null,hidden=false,seekTo,clock;
+    Object.defineProperty(navigator,'mediaSession',{value:{
+      setActionHandler:(action,handler)=>{if(action==='seekto')seekTo=handler;},
+      setPositionState:value=>{clock=value;}
+    }});
     // Headless browsers do not provide a system PiP window. Exercise the
     // standard media-element events including a close from outside the page.
     Object.defineProperties(document,{
@@ -612,15 +616,19 @@ async function verifyPiP(page,address) {
     button.click();
     hidden=true;document.dispatchEvent(new Event('visibilitychange'));
     const open=[button.hidden,button.getAttribute('aria-pressed'),$('pipPlaceholder').hidden,video.paused];
+    const hasClock=clock?.duration===browserVideo.duration && clock?.position>=0;
+    seekTo({seekTime:2});
+    const sought=Math.abs(browserVideo.currentTime-2)<.1;
     await document.exitPictureInPicture();
+    const cleared=seekTo===null && clock===undefined;
     const closed=[button.getAttribute('aria-pressed'),$('pipPlaceholder').hidden,video.paused];
     hidden=false;document.dispatchEvent(new Event('visibilitychange'));
     button.click();$('pipReturn').click();
     const returned=epoch===playingEpoch && !inPiP();
     await stop();
-    return {open,closed,returned,hidden:button.hidden};
+    return {open,closed,returned,hidden:button.hidden,hasClock,sought,cleared};
   });
-  assert.deepEqual(result,{open:[false,'true',false,false],closed:['false',true,true],returned:true,hidden:true});
+  assert.deepEqual(result,{open:[false,'true',false,false],closed:['false',true,true],returned:true,hidden:true,hasClock:true,sought:true,cleared:true});
   await page.close();
   console.log('Browser PiP visibility, external close and return passed');
 }
@@ -649,9 +657,25 @@ async function verifyNativeSeek(page,address) {
     Object.defineProperty(document,'hidden',{get:()=>hidden});
     nativeController.syncBounds();
     const detached=[layout.pip,layout.visible,$('pipPlaceholder').hidden];
+    const seeks=[];
+    bridge.control=async(action,value,session,seq)=>{if(action==='seek')seeks.push([value,session===playingEpoch,seq]);};
+    const pipSeek=(position,session=playingEpoch)=>receive({type:'pipseek',session,position});
+    pipSeek(40,playingEpoch-1);
+    pipSeek(NaN);
+    report(10,false,true);
+    window.dispatchEvent(new CustomEvent('seekvlcpip',{detail:{session:playingEpoch,position:30}}));
+    const preview=[video.paused,video.seeking,state()[1]];
+    report(30,false,true);
+    const after=[video.paused,video.seeking,state()[1]];
+    pipSeek(200);
+    report(120,false,true);
+    receive({type:'state',session:playingEpoch,duration:0});
+    pipSeek(20);
+    report(10,false);
     receive({type:'leavepip',session:playingEpoch-1});
     const staleIgnored=layout.pip;
     receive({type:'leavepip',session:playingEpoch});
+    pipSeek(50);
     const returned=[layout.pip,layout.visible,$('pipPlaceholder').hidden];
     hidden=false;nativeController.syncBounds();
     playbackRecord=null;
@@ -677,10 +701,13 @@ async function verifyNativeSeek(page,address) {
     report(70,false);
     bridge.control=async()=>{throw Error('control failed');};
     await nativeController.control('pause',true);
-    return {detached,staleIgnored,returned,seek:[oldPosition,waiting,arrived],icons:[paused,latePlaying,resumed,latePaused,icon()]};
+    return {detached,staleIgnored,returned,seeks,preview,after,seek:[oldPosition,waiting,arrived],icons:[paused,latePlaying,resumed,latePaused,icon()]};
   });
   assert.deepEqual(result.detached,[true,true,false]);
   assert.equal(result.staleIgnored,true);
+  assert.deepEqual(result.seeks,[[30,true,1],[120,true,2],[70,true,3]]);
+  assert.deepEqual(result.preview,[true,true,30]);
+  assert.deepEqual(result.after,[true,false,30]);
   assert.deepEqual(result.returned,[false,false,true]);
   assert.deepEqual(result.seek,[[true,70,'',true],[true,70,'seek',true],[false,70,'',true]]);
   const play=['▶','播放',true], pause=['Ⅱ','暂停',false];

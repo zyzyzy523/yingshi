@@ -248,6 +248,12 @@ class NativeVideoController {
   }
   if(!this.active || event.session!==this.session)return;
   if(event.type==='leavepip'){this.setPiP(false);return;}
+  if(event.type==='pipseek'){
+   if(this.pip && Number.isFinite(this.state.duration) && this.state.duration>0 && Number.isFinite(event.position)){
+    this.control('seek',event.position);
+   }
+   return;
+  }
   if(this.pendingSeek && event.seekSeq!==undefined && event.seekSeq<this.pendingSeek.seq)return;
   if(event.type==='pointer'){
    this.controls.pointerDown=Boolean(event.pressed);this.controls.overControls=false;

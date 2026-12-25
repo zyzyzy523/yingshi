@@ -160,6 +160,11 @@ func NewController(player Player, hub *Hub) *Controller {
 			hub.Publish(map[string]any{"type": "leavepip", "session": session})
 		})
 	}
+	if surface, ok := player.(interface{ SetPiPSeek(func(int, float64)) }); ok {
+		surface.SetPiPSeek(func(session int, position float64) {
+			hub.Publish(map[string]any{"type": "pipseek", "session": session, "position": position})
+		})
+	}
 	return controller
 }
 
@@ -232,6 +237,7 @@ func (controller *Controller) poll(stop, seekRequested <-chan struct{}, session 
 			// the controls tied to the user's requested play/pause state.
 			state.Paused = controller.userPaused
 		}
+		controller.updatePiPProgressLocked(state)
 		failed := controller.observeSeekLocked(state)
 		seq, held := controller.seekSeq, controller.held
 		controller.mu.Unlock()
@@ -297,6 +303,28 @@ func (controller *Controller) poll(stop, seekRequested <-chan struct{}, session 
 		if ended {
 			return
 		}
+	}
+}
+
+// Reuse the playback clock. Platform implementations enqueue UI updates
+// without waiting for the window thread or calling back into the controller.
+func (controller *Controller) updatePiPProgressLocked(state State) {
+	b := controller.bounds
+	if !b.Visible || !b.PiP || b.Session != controller.session {
+		return
+	}
+	if surface, ok := controller.player.(interface{ SetPiPProgress(int, float64, float64) }); ok {
+		position, duration := state.Position, state.Duration
+		if !(duration > 0) || math.IsInf(duration, 0) {
+			duration = 0
+		}
+		if !(position >= 0) || math.IsInf(position, 0) {
+			position = 0
+		}
+		if duration > 0 && (position > duration || state.Flags&2 != 0) {
+			position = duration
+		}
+		surface.SetPiPProgress(b.Session, position, duration)
 	}
 }
 

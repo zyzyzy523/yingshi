@@ -8,6 +8,7 @@
 static WKWebView* yingshiWebView = nil;
 static BOOL closing = NO;
 static NSPanel* pipWindow = nil;
+static const CGFloat pipBarHeight = 36;
 static void setVideoPiP(BOOL active);
 static void silencePlayer(void);
 
@@ -56,6 +57,17 @@ static void showMainWindow(void) {
 @end
 
 @implementation YingshiWindowDelegate
+- (NSSize)windowWillResize:(NSWindow*)window toSize:(NSSize)size {
+    if (window != pipWindow) return size;
+    NSRect content = [window contentRectForFrameRect:NSMakeRect(0, 0, size.width, size.height)];
+    // Keep the video at 16:9 while the controls stay at a constant height.
+    CGFloat width = NSWidth(content), height = NSHeight(content) - pipBarHeight;
+    if (fabs(height - (NSHeight(window.contentView.bounds) - pipBarHeight)) >
+        fabs(width - NSWidth(window.contentView.bounds))) width = height * 16/9;
+    content.size.width = MAX(240, round(width));
+    content.size.height = round(content.size.width * 9/16) + pipBarHeight;
+    return [window frameRectForContentRect:content].size;
+}
 - (BOOL)windowShouldClose:(id)sender {
     if (sender == pipWindow) {
         showMainWindow();
@@ -253,6 +265,107 @@ static void ensure_video_view(void) {
     [yingshiWebView addSubview:yingshiVideoView];
 }
 
+static NSString *pipTime(double seconds) {
+    long n = (long)seconds;
+    if (n >= 3600) return [NSString stringWithFormat:@"%ld:%02ld:%02ld", n/3600, n/60%60, n%60];
+    return [NSString stringWithFormat:@"%ld:%02ld", n/60, n%60];
+}
+
+static NSTextField *pipElapsed, *pipTotal;
+static int pipSession = -1;
+static NSTimeInterval pipPendingUntil;
+
+@interface YingshiPiPSlider : NSSlider
+@property(nonatomic) BOOL trackingMouse;
+@end
+
+@implementation YingshiPiPSlider
+- (BOOL)acceptsFirstMouse:(NSEvent*)event { return YES; }
+- (void)preview:(NSEvent*)event {
+    CGFloat x = [self convertPoint:event.locationInWindow fromView:nil].x;
+    CGFloat inset = self.knobThickness / 2;
+    double fraction = (x - inset) / MAX(1, NSWidth(self.bounds) - 2*inset);
+    self.doubleValue = self.maxValue * MIN(1, MAX(0, fraction));
+    pipElapsed.stringValue = pipTime(self.doubleValue);
+}
+// Track from anywhere on the rail, even when the first click missed the knob.
+- (void)mouseDown:(NSEvent*)event {
+    if (!self.enabled) return;
+    self.trackingMouse = YES;
+    [self preview:event];
+}
+- (void)mouseDragged:(NSEvent*)event {
+    if (self.trackingMouse) [self preview:event];
+}
+- (void)mouseUp:(NSEvent*)event {
+    if (!self.trackingMouse) return;
+    self.trackingMouse = NO;
+    [self preview:event];
+    [self changePosition:self];
+}
+- (void)changePosition:(id)sender {
+    if (!self.enabled || pipSession < 0 || self.trackingMouse) return;
+    pipElapsed.stringValue = pipTime(self.doubleValue);
+    pipPendingUntil = NSProcessInfo.processInfo.systemUptime + 1.5;
+    NSString *script = [NSString stringWithFormat:
+        @"window.dispatchEvent(new CustomEvent('seekvlcpip',{detail:{session:%d,position:%.3f}}))",
+        pipSession, self.doubleValue];
+    [yingshiWebView evaluateJavaScript:script completionHandler:nil];
+}
+@end
+
+static YingshiPiPSlider *pipSlider;
+
+static void addPiPBar(NSView *host) {
+    CGFloat width = NSWidth(host.bounds);
+    NSView *bar = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, pipBarHeight)] autorelease];
+    bar.autoresizingMask = NSViewWidthSizable;
+    bar.wantsLayer = YES;
+    bar.layer.backgroundColor = [NSColor colorWithSRGBRed:11/255.0 green:19/255.0 blue:40/255.0 alpha:1].CGColor;
+    [host addSubview:bar];
+    pipElapsed = [NSTextField labelWithString:@"0:00"];
+    pipTotal = [NSTextField labelWithString:@"--:--"];
+    for (NSTextField *label in @[pipElapsed, pipTotal]) {
+        label.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
+        label.textColor = [NSColor colorWithWhite:.9 alpha:1];
+        label.alignment = NSTextAlignmentCenter;
+        label.frame = NSMakeRect(label == pipElapsed ? 4 : width-62, 10, 58, 16);
+        if (label == pipTotal) label.autoresizingMask = NSViewMinXMargin;
+        [bar addSubview:label];
+    }
+    pipSlider = [[YingshiPiPSlider alloc] initWithFrame:NSMakeRect(62, 7, width-124, 22)];
+    pipSlider.autoresizingMask = NSViewWidthSizable;
+    pipSlider.trackFillColor = [NSColor colorWithSRGBRed:99/255.0 green:239/255.0 blue:214/255.0 alpha:1];
+    pipSlider.continuous = NO;
+    pipSlider.enabled = NO;
+    pipSlider.target = pipSlider;
+    pipSlider.action = @selector(changePosition:);
+    [pipSlider setAccessibilityLabel:@"播放进度"];
+    [bar addSubview:pipSlider];
+    [pipSlider release];
+}
+
+static NSRect pipVideoRect(void) {
+    NSRect rect = pipWindow.contentView.bounds;
+    rect.origin.y += pipBarHeight;
+    rect.size.height -= pipBarHeight;
+    return rect;
+}
+
+void YingshiPiPProgress(int session, double position, double duration) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (session != pipSession || pipSlider.trackingMouse || closing) return;
+        if (NSProcessInfo.processInfo.systemUptime < pipPendingUntil &&
+            fabs(position - pipSlider.doubleValue) > .5) return;
+        pipPendingUntil = 0;
+        pipSlider.enabled = duration > 0;
+        pipSlider.maxValue = duration > 0 ? duration : 1;
+        pipSlider.doubleValue = duration > 0 ? position : 0;
+        pipElapsed.stringValue = pipTime(position);
+        pipTotal.stringValue = duration > 0 ? pipTime(duration) : @"--:--";
+    });
+}
+
 // Move the existing decoder view between windows. No second media stream,
 // seek or audio player is needed, even for a live stream.
 static void setVideoPiP(BOOL active) {
@@ -260,7 +373,7 @@ static void setVideoPiP(BOOL active) {
     if (active && !pipWindow) {
         NSRect area = (yingshiWebView.window.screen ?: NSScreen.mainScreen).visibleFrame;
         CGFloat width = MIN(432, NSWidth(area) * .45);
-        NSRect frame = NSMakeRect(NSMaxX(area)-width-20, NSMinY(area)+20, width, width*9/16);
+        NSRect frame = NSMakeRect(NSMaxX(area)-width-20, NSMinY(area)+20, width, width*9/16 + pipBarHeight);
         pipWindow = [[NSPanel alloc] initWithContentRect:frame
             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
             backing:NSBackingStoreBuffered defer:NO];
@@ -271,8 +384,8 @@ static void setVideoPiP(BOOL active) {
         pipWindow.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
         pipWindow.hidesOnDeactivate = NO;
         pipWindow.releasedWhenClosed = NO;
-        pipWindow.contentMinSize = NSMakeSize(240, 135);
-        pipWindow.contentAspectRatio = NSMakeSize(16, 9);
+        pipWindow.contentMinSize = NSMakeSize(240, 135 + pipBarHeight);
+        addPiPBar(pipWindow.contentView);
         pipWindow.delegate = yingshiDelegate;
         [[pipWindow standardWindowButton:NSWindowZoomButton] setHidden:YES];
         [[pipWindow standardWindowButton:NSWindowCloseButton] setToolTip:@"返回主窗口"];
@@ -282,9 +395,11 @@ static void setVideoPiP(BOOL active) {
     if (seekOverlay) [host addSubview:seekOverlay positioned:NSWindowAbove relativeTo:yingshiVideoView];
     yingshiVideoView.autoresizingMask = active ? NSViewWidthSizable | NSViewHeightSizable : NSViewNotSizable;
     if (active) {
-        yingshiVideoView.frame = host.bounds;
+        yingshiVideoView.frame = pipVideoRect();
         [pipWindow orderFront:nil];
     } else {
+        pipSlider.trackingMouse = NO;
+        pipSession = -1;
         [pipWindow orderOut:nil];
     }
 }
@@ -465,7 +580,7 @@ static void showSeekOverlay(BOOL show) {
     seekOverlay.hidden = !show;
 }
 
-void YingshiVideoBounds(double x, double y, double width, double height, int visible, int loading, int pip, const char *crop) {
+void YingshiVideoBounds(double x, double y, double width, double height, int visible, int loading, int pip, int session, const char *crop) {
     NSString *geometry = [NSString stringWithUTF8String:crop];
     dispatch_async(dispatch_get_main_queue(), ^{
         ensure_video_view();
@@ -475,10 +590,19 @@ void YingshiVideoBounds(double x, double y, double width, double height, int vis
             if (vlc.mp) vlc.set_crop(vlc.mp, videoCrop);
         }
         setVideoPiP(visible && pip);
+        if (visible && pip && pipSession != session) {
+            pipSlider.trackingMouse = NO;
+            pipSession = session;
+            pipPendingUntil = 0;
+            pipSlider.enabled = NO;
+            pipSlider.doubleValue = 0;
+            pipElapsed.stringValue = @"0:00";
+            pipTotal.stringValue = @"--:--";
+        }
         NSRect bounds = yingshiWebView.bounds;
         // WKWebView is flipped, so page coordinates already start at the top.
         CGFloat top = [yingshiWebView isFlipped] ? y : (bounds.size.height - y - height);
-        yingshiVideoView.frame = (visible && pip) ? pipWindow.contentView.bounds : NSMakeRect(x, top, width, height);
+        yingshiVideoView.frame = (visible && pip) ? pipVideoRect() : NSMakeRect(x, top, width, height);
         [yingshiVideoView setHidden:visible ? NO : YES];
         showSeekOverlay(visible && loading);
     });

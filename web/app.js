@@ -108,7 +108,32 @@ function browserPiPActive(){
 function inPiP(){
   return nativeController?.active?nativeController.pip:browserPiPActive();
 }
+// The browser owns its PiP chrome. Publish the clock and accept seeks on
+// systems that expose a scrubber through Media Session.
+let pipClockActive=false;
+function syncBrowserPiPClock(){
+  const session=navigator.mediaSession;
+  if(!session)return;
+  const {duration,currentTime,playbackRate}=browserVideo;
+  const active=browserPiPActive() && !nativeController?.active && Number.isFinite(duration) && duration>0;
+  if(active!==pipClockActive){
+    pipClockActive=active;
+    try{
+      session.setActionHandler('seekto',active?({seekTime})=>{
+        if(pipClockActive && Number.isFinite(seekTime))browserVideo.currentTime=Math.max(0,Math.min(browserVideo.duration,seekTime));
+      }:null);
+    }catch{}
+    if(!active){try{session.setPositionState?.();}catch{}}
+  }
+  if(active){
+    try{session.setPositionState?.({duration,position:Math.min(duration,Math.max(0,currentTime)),playbackRate});}catch{}
+  }
+}
+for(const name of ['timeupdate','ratechange','durationchange','seeked']){
+  browserVideo.addEventListener(name,()=>{if(pipClockActive || browserPiPActive())syncBrowserPiPClock();});
+}
 function renderPiP(){
+  syncBrowserPiPClock();
   const native=nativeController?.active,active=inPiP();
   const supported=native || (document.pictureInPictureEnabled && browserVideo.requestPictureInPicture) ||
     browserVideo.webkitSupportsPresentationMode?.('picture-in-picture');
@@ -152,6 +177,7 @@ for(const name of ['playing','loadeddata','resize','emptied','pipchange','enterp
 }
 window.addEventListener('leavevlcpip',()=>{if(nativeController?.pip)nativeController.setPiP(false);});
 window.addEventListener('togglevlcpip',()=>{if(nativeController?.pip)desktopControls.pause.click();});
+window.addEventListener('seekvlcpip',({detail})=>nativeController?.receive({type:'pipseek',session:detail?.session,position:detail?.position}));
 window.addEventListener('keydown',event=>{
   if(event.key==='Escape' && nativeController?.pip && !document.querySelector('dialog[open]')){
     event.preventDefault();nativeController.setPiP(false);

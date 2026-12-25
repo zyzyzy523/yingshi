@@ -1,6 +1,9 @@
 package native
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestCropGeometry(t *testing.T) {
 	for _, tc := range []struct {
@@ -60,5 +63,45 @@ func TestPiPRespectsPauseAndSession(t *testing.T) {
 	controller.Bounds(Bounds{Visible: true, PiP: true, Session: 7, Seq: 6})
 	if len(surface.updates) != 4 {
 		t.Fatal("a stopped or stale session reopened PiP")
+	}
+}
+
+type pipTestSurface struct {
+	floatingSurface
+	seek         func(int, float64)
+	updatesClock [][3]float64
+}
+
+func (s *pipTestSurface) SetPiPSeek(seek func(int, float64)) { s.seek = seek }
+func (s *pipTestSurface) SetPiPProgress(session int, position, duration float64) {
+	s.updatesClock = append(s.updatesClock, [3]float64{float64(session), position, duration})
+}
+
+func TestPiPProgress(t *testing.T) {
+	s := &pipTestSurface{}
+	c := NewController(s, NewHub())
+	c.session, c.active = 7, true
+	events, cancel := c.Hub().Subscribe()
+	defer cancel()
+	s.seek(7, 15.5)
+	select {
+	case raw := <-events:
+		if string(raw) != `{"position":15.5,"session":7,"type":"pipseek"}` {
+			t.Fatalf("unexpected PiP event %s", raw)
+		}
+	default:
+		t.Fatal("missing PiP seek event")
+	}
+	for _, b := range []Bounds{{Visible: true, Session: 7}, {PiP: true, Session: 7}, {Visible: true, PiP: true, Session: 8}} {
+		c.bounds = b
+		c.updatePiPProgressLocked(State{Position: 12, Duration: 60})
+	}
+	c.bounds = Bounds{Visible: true, PiP: true, Session: 7}
+	for _, state := range []State{{Position: 12, Duration: 60}, {Position: -1, Duration: -1}, {Position: 15, Duration: 0}, {Position: 65, Duration: 60}, {Flags: 2, Duration: 60}} {
+		c.updatePiPProgressLocked(state)
+	}
+	want := [][3]float64{{7, 12, 60}, {7, 0, 0}, {7, 15, 0}, {7, 60, 60}, {7, 60, 60}}
+	if !slices.Equal(s.updatesClock, want) {
+		t.Fatalf("PiP progress = %v, want %v", s.updatesClock, want)
 	}
 }

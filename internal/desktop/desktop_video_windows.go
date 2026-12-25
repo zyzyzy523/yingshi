@@ -87,6 +87,8 @@ type videoState struct {
 	boundsSeq   int
 	pauseToggle func()
 	pipExit     func(int)
+	pipSeek     func(int, float64)
+	progress    pipClock
 }
 
 var embedded = &videoState{}
@@ -308,6 +310,9 @@ func applyBounds(hwnd uintptr, bounds native.Bounds, engine *vlc.Engine) {
 	setVideoPiP(hwnd, bounds.PiP)
 	engine.SetCrop(bounds.CropGeometry())
 	if pipAttached {
+		if pipDisplay.session != bounds.Session {
+			resetPiPClock(bounds.Session)
+		}
 		procVShowWindow.Call(hwnd, 8) // SW_SHOWNA keeps focus in the active application.
 		return
 	}
@@ -376,6 +381,9 @@ func childProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		if toggle != nil {
 			go toggle()
 		}
+		return 0
+	case wmPiPProgress:
+		updatePiPClock()
 		return 0
 	case wmVideoLayout, 0x0113: // WM_TIMER
 		embedded.mu.Lock()
