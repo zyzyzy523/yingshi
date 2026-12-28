@@ -116,6 +116,8 @@ tag 决定安装包文件名、安装程序版本、macOS 应用版本和应用�
 
 如果构建失败后修复了工作流，可以在 GitHub 的「Actions → Build release installers → Run workflow」中选择 `main`，填入已有标签（如 `v1.0.16`）。工作流会使用该标签的源码重建三个平台的安装包，保留原标签。成功后会更新同名 Release 的附件。
 
+若 Apple 芯片运行器无法分配，而 Windows 和 Intel Mac 已构建成功，可先用同一标签的源码在本机制作并验证 Apple 芯片版 DMG，将它及 SHA-256 文件以 `YingShi-<版本>-macos-arm64.dmg` 和对应 `.sha256` 名称上传到该标签的草稿 Release。然后运行「Recover release installers」，填写标签和原构建任务的运行 ID。恢复流程会重新安装测试 Windows 产物、核对原构建提交与标签、校验三个安装包，生成 `version.json` 后公开 Release。
+
 ### 同步应用更新
 
 桌面版启动时和点击「系统设置 → 检查更新」时会读取 [原更新地址](https://boxtest.s3.bitiful.net/dist/version.json)，按本机平台比较版本号。发现新版后，用户可以点击「更新到最新版」。应用会核对安装包的大小和 SHA-256，校验通过后打开安装包并退出。

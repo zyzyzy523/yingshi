@@ -1,0 +1,101 @@
+name: Recover release installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag
+        required: true
+        type: string
+      artifacts_run_id:
+        description: Build run containing the Windows and Intel Mac installers
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+  GH_REPO: ${{ github.repository }}
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  verify-windows:
+    name: Verify recovered Windows installer
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-windows-x64
+          path: installer
+          run-id: ${{ inputs.artifacts_run_id }}
+          github-token: ${{ github.token }}
+      - name: Install and check bundled runtimes
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          $installer = Get-Item "installer/YingShi-$version-Windows-x64-Setup.exe"
+          $expected = (Get-Content "$($installer.FullName).sha256").Split(' ')[0]
+          if ((Get-FileHash $installer.FullName -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'ying-shi-smoke'
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$installDir" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "NSIS exited with $($process.ExitCode)" }
+          foreach ($file in '好看视频.exe', 'Uninstall.exe', 'web/index.html', 'js_host.mjs', 'js_runtime/axios.mjs', 'js_runtime/loader.mjs', 'js_runtime/routes.mjs', 'runtime/vlc/libvlc.dll') {
+            if (!(Test-Path (Join-Path $installDir $file) -PathType Leaf)) { throw "Missing $file" }
+          }
+          if ($installer.VersionInfo.ProductVersion -ne $version) { throw 'Incorrect installer version' }
+          & (Join-Path $installDir 'runtime/node/node.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Node.js failed to start' }
+          & (Join-Path $installDir 'runtime/python/python.exe') -B -c 'import base.spider, bs4, Crypto.Cipher.AES, lxml.etree, pyquery, requests, segno'
+          if ($LASTEXITCODE -ne 0) { throw 'Python runtime or dependencies failed' }
+
+  publish:
+    name: Publish recovered release
+    needs: verify-windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARTIFACTS_RUN_ID: ${{ inputs.artifacts_run_id }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check artifact build matches the release tag
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$ARTIFACTS_RUN_ID" =~ ^[0-9]+$ ]]
+          git fetch --depth=1 origin "refs/tags/$RELEASE_TAG"
+          commit=$(git rev-parse 'FETCH_HEAD^{commit}')
+          artifact_commit=$(gh api "repos/$GH_REPO/actions/runs/$ARTIFACTS_RUN_ID" --jq .head_sha)
+          test "$commit" = "$artifact_commit"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+          run-id: ${{ inputs.artifacts_run_id }}
+          github-token: ${{ github.token }}
+      - name: Add locally verified Apple silicon installer
+        run: |
+          gh release download "$RELEASE_TAG" --dir dist \
+            --pattern "YingShi-${RELEASE_TAG#v}-macos-arm64.dmg" \
+            --pattern "YingShi-${RELEASE_TAG#v}-macos-arm64.dmg.sha256"
+      - name: Check installers and generate version manifest
+        run: |
+          (cd dist && shasum -a 256 -c ./*.sha256)
+          GITHUB_REF_NAME="$RELEASE_TAG" python3 installer/version_manifest.py
+      - name: Upload verified files and publish
+        run: |
+          gh release upload "$RELEASE_TAG" dist/* --clobber
+          gh release edit "$RELEASE_TAG" --draft=false --latest
