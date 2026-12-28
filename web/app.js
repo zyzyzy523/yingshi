@@ -2313,7 +2313,7 @@ function typeHelp() {
   $('editLocation').required=!['jar','unsupported'].includes(type);
   $('editLocation').placeholder=type==='jar'?'csp_Demo':type==='unsupported'?'保留原始 TVBox 地址':type==='api'?'http://127.0.0.1:9979/api':type==='js'?'my_source.mjs 或 https://…/spider.js':'source_py/my_source.py 或 https://…/spider.py';
   $('editLocation').type=type==='api'?'url':'text';
-  $('typeHelp').textContent=type==='api'?'填写影视 JSON API 地址，也可连接已运行的 drpy 服务。':type==='js'?($('editRuntime').value==='drpy'?'填写 drpy2 引擎地址；下方扩展配置填写带双引号的规则地址，例如："https://…/腾讯视频.js"。':'支持本地或远程 ESM JS 脚本。使用 drpy2.min.js 时，请将运行方式切换为 drpy2。'):
+  $('typeHelp').textContent=type==='api'?'填写影视 JSON API 地址，也可连接已运行的 drpy 服务。':type==='js'?($('editRuntime').value==='drpy'?'填写 drpy2 引擎地址；下方扩展配置填写带双引号的规则地址，例如："https://…/腾讯视频.js"。':'支持本地或远程 .js / .mjs，自动识别 Spider 和使用 fastify.post 注册接口的 CatPaw 站源。使用 drpy2.min.js 时请选择 drpy2 引擎。'):
     '支持其他目录的完整文件路径（可用 ~/），或将文件放在 '+(sourceDirectory || '应用数据目录下的 source_py 文件夹')+' 后填写 source_py/文件名.py。也支持 HTTP(S) 脚本直链。';
   if(type==='jar')$('typeHelp').textContent='已保留 JAR、类名和扩展配置。当前版本尚未接入 JVM／Android 桥接，此源不在首页和搜索中运行。安装 Java 并不能直接运行依赖 Android 的 JAR。';
   if(type==='unsupported')$('typeHelp').textContent='此 TVBox 类型暂不能运行，原始配置已保留。可移除，或改为已有的脚本／接口。';

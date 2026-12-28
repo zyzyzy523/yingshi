@@ -44,6 +44,14 @@ Go 本体、阵地、历史、TVBox 配置解析、订阅、手机观看认证�
 
 数据默认位置：安装版为 `~/Library/Application Support/YingShi/`，源码运行为项目根目录或 `TVBOX_DATA_DIR`。
 
+## 添加 JavaScript 站源
+
+在「源管理 → 添加源」选择「JavaScript 站源」和「ESM Spider / CatPaw」，填写名称、唯一标识和本地脚本完整路径或 HTTP(S) 直链。只加载可信脚本，站源会以当前用户权限执行。
+
+宿主自动识别 Spider 和导出 `{ meta, api }` 的 CatPaw 脚本。后者可通过 `fastify.post` 注册 `/init`、`/home`、`/category`、`/search`、`/detail` 和 `/play`，无需单独启动服务。同一线路返回多组名称和地址时，默认播放第一个 HTTP(S) 地址。
+
+站源已有的 `axios` 依赖优先。没有安装时，宿主提供常用的 `create`、`get`、`post`、JSON 和二进制响应支持。此兼容功能使用 Node.js 模块加载钩子，源码运行建议使用 Node.js 22，安装包已内置。
+
 ## 浏览、播放与下载
 
 - 首页显示频道和精选影片。只有打开「观看历史」时才读取记录，可续播、单条删除或确认清空历史。清空不会删除视频文件或收藏。
@@ -157,7 +165,7 @@ xattr -cr "/Applications/好看视频.app"
 | `internal/desktop/` | macOS WKWebView 原生窗口（cgo） |
 | `internal/drpy/` | drpy 同步 HTTP 桥接 |
 | `web/` | 桌面与移动端界面、播放适配和下载管理 |
-| `js_host.mjs` | ESM／drpy 站源宿主 |
+| `js_host.mjs`、`js_runtime/` | ESM／CatPaw／drpy 站源宿主和请求适配 |
 
 ## 与 Python 版本的兼容性
 

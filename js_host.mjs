@@ -2,6 +2,8 @@
 import {pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import readline from 'node:readline';
+import * as nodeModule from 'node:module';
+import {routeSpider} from './js_runtime/routes.mjs';
 // Keep the JSON line protocol on a private writer; source code may write to
 // process.stdout directly and must not corrupt replies.
 const protocolWrite = process.stdout.write.bind(process.stdout);
@@ -29,19 +31,34 @@ if(isDrpy){
   return data;
  };
 }
+const names = {
+ home: ['home','homeContent'], category: ['category','categoryContent'],
+ search: ['search','searchContent'], detail: ['detail','detailContent'],
+ play: ['play','playerContent'], proxy: ['localProxy','proxy']
+};
 let spider, loadError;
 try {
+ if (!isDrpy) {
+  const loader = new URL('./js_runtime/loader.mjs', import.meta.url);
+  if (nodeModule.registerHooks) nodeModule.registerHooks(await import(loader));
+  else if (nodeModule.register) nodeModule.register(loader);
+ }
  const mod=await import(pathToFileURL(process.argv[2]));
  spider=mod.__jsEvalReturn || mod.default || mod.spider;
  if (!spider) throw Error('JS 需 export default / __jsEvalReturn Spider；drpy 规则需配套 drpy 服务并以 api 源接入');
  if (typeof spider==='function') spider=new spider();
+ // A conventional Spider (including a search-only one) may have its own api helper.
+ if (!isDrpy && typeof spider.api==='function' &&
+     !Object.values(names).flat().some(name => typeof spider[name]==='function')) {
+  spider=await routeSpider(spider);
+ }
  await spider.init?.(JSON.parse(process.argv[3] || '{}'));
 } catch(e) { loadError=e.message; }
 for await(const line of readline.createInterface({input:process.stdin,crlfDelay:Infinity})) {
  try {
   if(loadError)throw Error(loadError);
-  const {action,params:p}=JSON.parse(line);
-  const names={home:['home','homeContent'],category:['category','categoryContent'],search:['search','searchContent'],detail:['detail','detailContent'],play:['play','playerContent'],proxy:['localProxy','proxy']};
+  const {action,params}=JSON.parse(line);
+  const p=params || {};
   const name=names[action]?.find(k=>typeof spider[k]==='function');
   if(!name)throw Error('JS 源缺少 '+action+' 接口');
   let args;

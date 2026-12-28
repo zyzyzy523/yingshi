@@ -29,6 +29,8 @@ echo "复制运行资源"
 rm -rf "$BUNDLE/Contents/Resources/web"
 cp -R web "$BUNDLE/Contents/Resources/web"
 cp js_host.mjs "$BUNDLE/Contents/Resources/js_host.mjs"
+mkdir -p "$BUNDLE/Contents/Resources/js_runtime"
+cp js_runtime/*.mjs "$BUNDLE/Contents/Resources/js_runtime/"
 cp web/assets/app-icon.icns "$BUNDLE/Contents/Resources/AppIcon.icns"
 
 # 内置 Node.js 与 Python 运行时（站源脚本使用）。
