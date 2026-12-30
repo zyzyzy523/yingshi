@@ -41,6 +41,6 @@ func newJavaScriptSource(ctx context.Context, source map[string]any) (Plugin, er
 			environment = append(environment, item)
 		}
 	}
-	command.Env = environment
+	command.Env = append(environment, "YINGSHI_JS_CACHE="+apppaths.WorkDir())
 	return startScript(ctx, command, "JS", script)
 }

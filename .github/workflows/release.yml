@@ -107,6 +107,7 @@ jobs:
             if [[ "$TARGET" == macos-x64 ]]; then bundle=build/macos-x64; fi
             runtime="$bundle/好看视频.app/Contents/Resources/runtime"
             "$runtime/node/bin/node" --version
+            (cd "$runtime/.." && ./runtime/node/bin/node -e "const m = require('./js_runtime/vendor/catpaw.cjs'); if (!m.cheerio.load || !m['@catpaw/pan'].play) process.exit(1)")
             "$runtime/python/bin/python3" -B -c 'import base.spider, bs4, Crypto.Cipher.AES, lxml.etree, pyquery, requests, segno'
           fi
           cd dist
@@ -135,13 +136,17 @@ jobs:
           $installDir = Join-Path $env:RUNNER_TEMP 'ying-shi-smoke'
           $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$installDir" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "NSIS exited with $($process.ExitCode)" }
-          foreach ($file in '好看视频.exe', 'Uninstall.exe', 'web/index.html', 'runtime/vlc/libvlc.dll') {
+          foreach ($file in '好看视频.exe', 'Uninstall.exe', 'web/index.html', 'js_host.mjs', 'js_runtime/cheerio.mjs', 'js_runtime/pan.mjs', 'runtime/vlc/libvlc.dll') {
             if (!(Test-Path (Join-Path $installDir $file) -PathType Leaf)) { throw "Missing $file" }
           }
           $version = $env:RELEASE_TAG.Substring(1)
           if ($installer.VersionInfo.ProductVersion -ne $version) { throw 'Incorrect installer version' }
           & (Join-Path $installDir 'runtime/node/node.exe') --version
           if ($LASTEXITCODE -ne 0) { throw 'Node.js failed to start' }
+          Push-Location $installDir
+          & ./runtime/node/node.exe -e "const m = require('./js_runtime/vendor/catpaw.cjs'); if (!m.cheerio.load || !m['@catpaw/pan'].play) process.exit(1)"
+          if ($LASTEXITCODE -ne 0) { throw 'Missing CatPaw dependencies' }
+          Pop-Location
           & (Join-Path $installDir 'runtime/python/python.exe') -B -c 'import base.spider, bs4, Crypto.Cipher.AES, lxml.etree, pyquery, requests, segno'
           if ($LASTEXITCODE -ne 0) { throw 'Python runtime or dependencies failed' }
 

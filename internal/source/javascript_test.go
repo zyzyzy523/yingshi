@@ -18,6 +18,9 @@ import (
 // The tests must work from a clean checkout without a live site or npm install.
 const routeSource = `
 import _axios from "axios";
+import { load } from "cheerio";
+import { ua, init, detail as panDetail, proxy, play } from "@catpaw/pan";
+import { getPanInfos } from "@catpaw/pan";
 import http from "http";
 import https from "https";
 const client = _axios.create({
@@ -29,7 +32,12 @@ const site = {
   meta: {key:"fixture", name:"Fixture", type:3},
   api: async fastify => {
     let base, count = 0;
-    fastify.post("/init", async ({body}) => { base = body.base; count++; });
+    fastify.get("/proxy/:site/:what/:flag/:shareId/:fileId/:end", proxy);
+    fastify.post("/init", async (request, reply) => {
+      await init(request, reply);
+      base = await request.server.db.getObjectDefault("/base", "");
+      count++;
+    });
     fastify.post("/home", async () => {
       const {data} = await client.get(base + "/home", {responseType:"json"});
       return {name:data.name, count};
@@ -42,7 +50,14 @@ const site = {
       });
       return {hex:Buffer.from(data).toString("hex"), status, page:body.page};
     });
-    fastify.post("/detail", {}, async ({body}, reply) => reply.send({id:body.id}));
+    fastify.post("/detail", {}, async (request, reply) => {
+      const $ = load('<article><a href="/one">A &amp; B</a></article>');
+      const links = $("article").map((_, el) => $(el).find("a").attr("href") + $("a").text()).get();
+      const pan = getPanInfos().find(item => item.key === "quark");
+      if (!ua || typeof play !== "function" || getPanEnabled(pan.key) || request.server.config.base !== base)
+        throw Error("CatPaw 初始化失败");
+      return reply.send({id:request.body.id, links, name:pan.name, detail:await panDetail([], request)});
+    });
     fastify.post("/play", async ({body}) => {
       if (body.id !== "opaque:1" || body.flag !== "line") throw Error("播放 ID 无效");
       return {parse:0, url:["高清","https://fixture.test/a.mp4","标清","https://fixture.test/b.mp4"]};
@@ -102,7 +117,10 @@ func TestJavaScriptRouteSource(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			manager := newManager()
 			defer func() { manager.Close(manager.Clear()) }()
-			cfg := map[string]any{"type": "js", "path": path, "ext": map[string]any{"base": upstream.URL}}
+			cfg := map[string]any{"type": "js", "path": path, "ext": map[string]any{
+				"base": upstream.URL,
+				"pans": map[string]any{"list": []any{map[string]any{"key": "quark", "name": "测试盘", "enable": false}}},
+			}}
 			check := func(action string, params map[string]any, want string) {
 				t.Helper()
 				got, err := Query(manager, cfg, action, params)
@@ -113,7 +131,7 @@ func TestJavaScriptRouteSource(t *testing.T) {
 			check("home", nil, `{"count":1,"name":"推荐"}`)
 			check("category", map[string]any{"tid": "recent", "pg": 2, "extend": map[string]any{"genre": "动作"}}, `{"genre":"动作","id":"recent","page":2}`)
 			check("search", map[string]any{"keyword": "中文 & +", "pg": 3}, `{"hex":"00ff8001","page":3,"status":206}`)
-			check("detail", map[string]any{"id": "0123"}, `{"id":"0123"}`)
+			check("detail", map[string]any{"id": "0123"}, `{"detail":{"froms":"","links":[],"urls":""},"id":"0123","links":["/oneA \u0026 B"],"name":"测试盘"}`)
 			if _, err := Query(manager, cfg, "search", map[string]any{"keyword": "large"}); err == nil || !strings.Contains(err.Error(), "maxContentLength") {
 				t.Fatalf("expected response size error, got %v", err)
 			}

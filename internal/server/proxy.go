@@ -634,7 +634,9 @@ func (app *App) writeHLS(writer http.ResponseWriter, entry *playback.Entry, raw 
 		}
 		proxyParams := tvbox.ProxyParams(target)
 		owner := ""
-		if tvbox.ProxySourceType(proxyParams) == tvbox.ProxySourceType(tvbox.ProxyParams(final)) {
+		if proxyParams != nil && tvbox.ProxySourceType(proxyParams) == tvbox.ProxySourceType(tvbox.ProxyParams(final)) {
+			owner = entry.ProxySource
+		} else if playback.IsCatPawMedia(target) && sameOrigin(targetURL, entry.Origin) {
 			owner = entry.ProxySource
 		}
 		if proxyParams != nil && owner == "" {

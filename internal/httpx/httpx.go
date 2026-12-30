@@ -55,7 +55,8 @@ func QuoteURL(raw string) (string, error) {
 		return "", errors.New("必须是有效的 HTTP(S) 地址")
 	}
 	parsed.Fragment = ""
-	parsed.RawPath = escapePath(parsed.Path)
+	// Keep encoded delimiters such as %2F inside a single media route parameter.
+	parsed.RawPath = escapePath(parsed.EscapedPath())
 	parsed.RawQuery = escapeQuery(parsed.RawQuery)
 	return parsed.String(), nil
 }

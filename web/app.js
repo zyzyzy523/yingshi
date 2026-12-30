@@ -400,10 +400,12 @@ function saveHistory(keepalive=false){
   const snapshot=historySnapshot();if(!snapshot)return Promise.resolve();
   historyLastSaved=Date.now();
   if(keepalive){
-    const pending=fetch('/api/history',{method:'POST',headers:{'Content-Type':'application/json','X-TVBox-Token':token},
+    // A page-close request must never wait for an older foreground write.
+    // That request may be stuck on a source or a disconnected local client,
+    // while the keepalive request is already enough to persist this snapshot.
+    fetch('/api/history',{method:'POST',headers:{'Content-Type':'application/json','X-TVBox-Token':token},
       body:JSON.stringify(snapshot),keepalive:true}).catch(()=>{});
-    historyWrite=Promise.all([historyWrite,pending]).then(()=>{});
-    return historyWrite;
+    return Promise.resolve();
   }
   historyWrite=historyWrite.then(()=>api('/api/history',snapshot)).catch(error=>note('播放历史未保存：'+error.message));
   return historyWrite;
@@ -1383,11 +1385,13 @@ async function resolveEpisode(line,e,saved=null,retry=null) {
     }
   }catch(err){if(currentRoute(state,selection))await retryRoute(state,phase+'失败：'+err.message,selection);}
 }
-async function stop({preserveRoute=false,preserveFullscreen=false}={}) {
+async function stop({preserveRoute=false,preserveFullscreen=false,fast=false}={}) {
   clearMissingParts();
   $('resumeLine').hidden=true;
   if(!preserveRoute){cancelRouteRetry();episodeRequest++;}
-  const saved=saveHistory();playbackRecord=null;pendingResume=null;
+  // Window closing already sent a keepalive history snapshot. Avoid joining a
+  // possibly stalled foreground history request on that path.
+  const saved=fast?Promise.resolve():saveHistory();playbackRecord=null;pendingResume=null;
   desktopPlayback=null;
   $('startEpisode').hidden=true;
   browserVideo.controls=false;
@@ -1411,7 +1415,13 @@ async function stop({preserveRoute=false,preserveFullscreen=false}={}) {
   browserVideo.pause();browserVideo.removeAttribute('src');browserVideo.load();setBuffering(false);
   const old=job;job='';
   renderPiP();
-  await Promise.all([pipStopped,nativeStopped,fullscreenStopped,saved,old?api('/api/stop',{job:old}).catch(()=>{}):Promise.resolve()]);
+  const oldStopped=old?api('/api/stop',{job:old}).catch(()=>{}):Promise.resolve();
+  // Keep the UI responsive while a window is being closed. The request still
+  // runs in the background so native playback and compatibility transcodes can
+  // still be cleaned up after the window has disappeared.
+  if(fast)void Promise.allSettled([nativeStopped,fullscreenStopped,oldStopped]);
+  await Promise.all([pipStopped,fast?Promise.resolve():nativeStopped,fast?Promise.resolve():fullscreenStopped,
+    saved,fast?Promise.resolve():oldStopped]);
   return epoch;
 }
 async function sniffMedia(url,epoch) {
@@ -2313,7 +2323,7 @@ function typeHelp() {
   $('editLocation').required=!['jar','unsupported'].includes(type);
   $('editLocation').placeholder=type==='jar'?'csp_Demo':type==='unsupported'?'保留原始 TVBox 地址':type==='api'?'http://127.0.0.1:9979/api':type==='js'?'my_source.mjs 或 https://…/spider.js':'source_py/my_source.py 或 https://…/spider.py';
   $('editLocation').type=type==='api'?'url':'text';
-  $('typeHelp').textContent=type==='api'?'填写影视 JSON API 地址，也可连接已运行的 drpy 服务。':type==='js'?($('editRuntime').value==='drpy'?'填写 drpy2 引擎地址；下方扩展配置填写带双引号的规则地址，例如："https://…/腾讯视频.js"。':'支持本地或远程 .js / .mjs，自动识别 Spider 和使用 fastify.post 注册接口的 CatPaw 站源。使用 drpy2.min.js 时请选择 drpy2 引擎。'):
+  $('typeHelp').textContent=type==='api'?'填写影视 JSON API 地址，也可连接已运行的 drpy 服务。':type==='js'?($('editRuntime').value==='drpy'?'填写 drpy2 引擎地址；下方扩展配置填写带双引号的规则地址，例如："https://…/腾讯视频.js"。':'支持本地或远程 .js / .mjs，自动识别 Spider 和 CatPaw 站源。已内置 cheerio、@catpaw/pan 和 axios。使用 drpy2.min.js 时请选择 drpy2 引擎。'):
     '支持其他目录的完整文件路径（可用 ~/），或将文件放在 '+(sourceDirectory || '应用数据目录下的 source_py 文件夹')+' 后填写 source_py/文件名.py。也支持 HTTP(S) 脚本直链。';
   if(type==='jar')$('typeHelp').textContent='已保留 JAR、类名和扩展配置。当前版本尚未接入 JVM／Android 桥接，此源不在首页和搜索中运行。安装 Java 并不能直接运行依赖 Android 的 JAR。';
   if(type==='unsupported')$('typeHelp').textContent='此 TVBox 类型暂不能运行，原始配置已保留。可移除，或改为已有的脚本／接口。';
@@ -2484,6 +2494,15 @@ $('resetPlaybackSettings').onclick=async()=>{
   }catch(error){$('playbackSettingsNotice').textContent=error.message;}
 };
 window.addEventListener('scroll',hideEpisodeTooltip,true);window.addEventListener('resize',hideEpisodeTooltip);
+// Closing the macOS main window is a hide action. Stop the hidden player's
+// decoder and media buffers unless the viewer deliberately moved playback to
+// picture-in-picture. The keepalive snapshot makes this independent of any
+// foreground history request that may still be waiting on the local server.
+window.addEventListener('windowclose',()=>{
+  if(inPiP())return;
+  saveHistory(true);
+  stop({fast:true}).catch(()=>{});
+});
 $('quitApp').onclick=async()=>{
   try{await stop();if(window.desktopApp){await window.desktopApp.quit();return;}await api('/api/quit',{});$('quitApp').disabled=true;note('好看视频已退出，可以关闭此页面。');}
   catch(error){note('退出失败：'+error.message);}

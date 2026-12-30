@@ -236,6 +236,11 @@ func Run(address string) {
 		fmt.Fprintln(os.Stderr, "WebView2 初始化失败")
 		return
 	}
+	// Keep the standard browser accelerators enabled so Ctrl+C, Ctrl+V,
+	// Ctrl+X and Ctrl+A reach the focused HTML input controls.
+	if settings, err := webView.GetSettings(); err == nil {
+		_ = settings.PutAreBrowserAcceleratorKeysEnabled(true)
+	}
 	if webView.HasCapability(edge.BackgroundColor) {
 		webView.SetBackgroundColour(0x09, 0x0e, 0x20, 0xff)
 	}

@@ -4,6 +4,7 @@ import {spawnSync} from 'node:child_process';
 import readline from 'node:readline';
 import * as nodeModule from 'node:module';
 import {routeSpider} from './js_runtime/routes.mjs';
+import {configureServer} from './js_runtime/server.mjs';
 // Keep the JSON line protocol on a private writer; source code may write to
 // process.stdout directly and must not corrupt replies.
 const protocolWrite = process.stdout.write.bind(process.stdout);
@@ -38,7 +39,9 @@ const names = {
 };
 let spider, loadError;
 try {
+ const ext=JSON.parse(process.argv[3] || '{}');
  if (!isDrpy) {
+  configureServer(ext);
   const loader = new URL('./js_runtime/loader.mjs', import.meta.url);
   if (nodeModule.registerHooks) nodeModule.registerHooks(await import(loader));
   else if (nodeModule.register) nodeModule.register(loader);
@@ -52,7 +55,7 @@ try {
      !Object.values(names).flat().some(name => typeof spider[name]==='function')) {
   spider=await routeSpider(spider);
  }
- await spider.init?.(JSON.parse(process.argv[3] || '{}'));
+ await spider.init?.(ext);
 } catch(e) { loadError=e.message; }
 for await(const line of readline.createInterface({input:process.stdin,crlfDelay:Infinity})) {
  try {

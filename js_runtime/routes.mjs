@@ -1,23 +1,36 @@
-// CatPaw sources register POST handlers once, keeping caches in their closures.
-// Invoke them in process without opening a port or starting a Fastify server.
+import {server} from './server.mjs';
+import {createMediaProxy} from './proxy.mjs';
+
+// Keep POST calls in process. Only registered media GETs need an HTTP listener.
 export async function routeSpider(source) {
   const routes = new Map();
-  const fastify = {
-    post(path, options, handler = options) {
-      if (typeof handler !== 'function') throw Error('JS 站源路由无效：' + path);
-      routes.set(path, handler);
-      return this;
-    }
+  const media = createMediaProxy(server);
+  server.post = function(path, options, handler = options) {
+    if (typeof handler !== 'function') throw Error('JS 站源路由无效：' + path);
+    routes.set(path, handler);
+    return this;
   };
-  await source.api(fastify);
+  server.get = function(path, options, handler = options) {
+    if (typeof handler !== 'function') throw Error('JS 站源路由无效：' + path);
+    media.add(path, handler);
+    return this;
+  };
+  await source.api(server);
 
   async function call(path, body) {
     const handler = routes.get(path);
     if (!handler) throw Error('JS 源缺少 ' + path + ' 接口');
-    let sent;
-    const reply = {send(value) { sent = value; return this; }};
-    const result = await handler.call(fastify, {body}, reply);
-    return result === reply || result === undefined ? sent : result;
+    let sent, status = 200;
+    const reply = {
+      code(value) { status = value; return this; },
+      status(value) { return this.code(value); },
+      send(value) { sent = value; return this; }
+    };
+    const request = {body, server, method: 'POST', url: path, params: {}, query: {}, headers: {}};
+    const result = await handler.call(server, request, reply);
+    const value = result === reply || result === undefined ? sent : result;
+    if (status >= 400) throw Error(value?.error || value?.msg || (typeof value === 'string' && value) || 'JS 站源请求失败 ' + status);
+    return value;
   }
 
   return {
@@ -27,6 +40,7 @@ export async function routeSpider(source) {
     search: (wd, quick, page) => call('/search', {wd, quick, page: Number(page)}),
     detail: ids => call('/detail', {id: ids[0]}),
     async play(flag, id, flags) {
+      await media.listen();
       let result = await call('/play', {flag, id, flags});
       if (typeof result === 'string') result = JSON.parse(result);
       // The player expects one address. CatPaw may return [label, url, ...].

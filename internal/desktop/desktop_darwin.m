@@ -74,9 +74,10 @@ static void showMainWindow(void) {
         [yingshiWebView evaluateJavaScript:@"window.dispatchEvent(new Event('leavevlcpip'))" completionHandler:nil];
         return NO;
     }
-    // Keep the web view, its playback session and the independent PiP window
-    // alive. Only an application quit should stop the event loop and server.
+    // Closing the main window hides it, while the page releases its decoder
+    // and media buffers. A deliberate PiP session remains alive on its own.
     [sender orderOut:nil];
+    [yingshiWebView evaluateJavaScript:@"window.dispatchEvent(new Event('windowclose'))" completionHandler:nil];
     return NO;
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication*)sender hasVisibleWindows:(BOOL)flag {
@@ -608,10 +609,38 @@ void YingshiVideoBounds(double x, double y, double width, double height, int vis
     });
 }
 
+// This app has no MainMenu.xib. AppKit dispatches Command-key equivalents
+// through the main menu to the focused responder, including WKWebView fields.
+static void installMainMenu(void) {
+    NSMenu* bar = [[NSMenu alloc] initWithTitle:@""];
+    NSMenu* app = [[NSMenu alloc] initWithTitle:@"好看视频"];
+    [bar addItemWithTitle:app.title action:NULL keyEquivalent:@""].submenu = app;
+    [app addItemWithTitle:@"隐藏好看视频" action:@selector(hide:) keyEquivalent:@"h"];
+    [app addItem:[NSMenuItem separatorItem]];
+    [app addItemWithTitle:@"退出好看视频" action:@selector(terminate:) keyEquivalent:@"q"];
+    [app release];
+
+    NSMenu* edit = [[NSMenu alloc] initWithTitle:@"编辑"];
+    [bar addItemWithTitle:edit.title action:NULL keyEquivalent:@""].submenu = edit;
+    [edit addItemWithTitle:@"撤销" action:NSSelectorFromString(@"undo:") keyEquivalent:@"z"];
+    NSMenuItem* redo = [edit addItemWithTitle:@"重做" action:NSSelectorFromString(@"redo:") keyEquivalent:@"z"];
+    redo.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    [edit addItem:[NSMenuItem separatorItem]];
+    [edit addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"复制" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [edit release];
+
+    NSApp.mainMenu = bar;
+    [bar release];
+}
+
 void RunDesktopWindow(const char* url) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        installMainMenu();
         NSRect frame = NSMakeRect(0, 0, 1280, 800);
         NSWindow* window = [[NSWindow alloc] initWithContentRect:frame
             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |

@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"yingshi/internal/httpx"
@@ -27,13 +29,22 @@ type Response interface {
 	FinalURL() string
 }
 
-type upstreamResponse struct{ *http.Response }
+type upstreamResponse struct {
+	*http.Response
+	release func()
+}
 
 func (response upstreamResponse) Header() http.Header        { return response.Response.Header }
 func (response upstreamResponse) StatusCode() int            { return response.Response.StatusCode }
 func (response upstreamResponse) FinalURL() string           { return response.Response.Request.URL.String() }
-func (response upstreamResponse) Close() error               { return response.Response.Body.Close() }
 func (response upstreamResponse) Read(p []byte) (int, error) { return response.Response.Body.Read(p) }
+func (response upstreamResponse) Close() error {
+	err := response.Response.Body.Close()
+	if response.release != nil {
+		response.release()
+	}
+	return err
+}
 
 // ProxyResponse is a complete body returned by a source's local proxy.
 type ProxyResponse struct {
@@ -63,19 +74,30 @@ type UpstreamError struct{ Code int }
 
 func (e *UpstreamError) Error() string { return "上游返回 HTTP " + strconv.Itoa(e.Code) }
 
-// OpenMedia opens a registered address, dispatching TVBox local-proxy URLs
-// to the source instance that issued them.
+// OpenMedia holds the source while its loopback stream is in use. TVBox
+// callbacks return their whole response in one call and can release earlier.
 func OpenMedia(ctx context.Context, manager *source.Manager, entry *Entry, headers map[string]string) (Response, error) {
 	var params map[string]string
 	if entry.ProxySource != "" {
 		params = tvbox.ProxyParams(entry.URL)
 	}
 	if params == nil {
+		var release func()
+		if entry.ProxySource != "" && IsCatPawMedia(entry.URL) {
+			_, done, ok := manager.CheckoutKey(entry.ProxySource)
+			if !ok {
+				return nil, playbackError("source_proxy_expired", "站源已更新，请重新选集。")
+			}
+			release = sync.OnceFunc(done)
+		}
 		response, err := httpx.Stream(ctx, entry.URL, headers)
 		if err != nil {
+			if release != nil {
+				release()
+			}
 			return nil, err
 		}
-		return upstreamResponse{response}, nil
+		return upstreamResponse{response, release}, nil
 	}
 	plugin, release, ok := manager.CheckoutKey(entry.ProxySource)
 	if !ok {
@@ -187,7 +209,12 @@ func RegisterMedia(registry *Registry, address string, headers map[string]string
 	return registerMedia(registry, address, headers, origin, extension, transform, proxySource)
 }
 
-// SourceMedia registers a playback address, handling TVBox proxy tickets.
+// Match the private listener created by js_runtime/proxy.mjs.
+var catPawMedia = regexp.MustCompile(`^http://127\.0\.0\.1:[0-9]+/catpaw/[a-f0-9]{32}/(proxy|media)/`)
+
+func IsCatPawMedia(address string) bool { return catPawMedia.MatchString(address) }
+
+// SourceMedia registers a playback address and associates local proxies with their source.
 func SourceMedia(registry *Registry, sourceConfig map[string]any, address string, headers map[string]string, mediaFormat string) (string, error) {
 	valid, err := httpx.ValidURL(tvbox.HTTPURL(address))
 	if err != nil {
@@ -199,7 +226,11 @@ func SourceMedia(registry *Registry, sourceConfig map[string]any, address string
 	}
 	params := tvbox.ProxyParams(valid)
 	if params == nil {
-		return registerMedia(registry, valid, clean, "", "", nil, "")
+		owner := ""
+		if text(sourceConfig["type"]) == "js" && IsCatPawMedia(valid) {
+			owner = source.Key(sourceConfig)
+		}
+		return registerMedia(registry, valid, clean, "", "", nil, owner)
 	}
 	ownerType := tvbox.ProxySourceType(params)
 	if ownerType != "" && ownerType == text(sourceConfig["type"]) {
@@ -338,7 +369,7 @@ func ResolvePlayback(registry *Registry, sourceConfig map[string]any, result any
 	if len(value) > 32768 || strings.ContainsFunc(value, func(r rune) bool { return r < 32 }) {
 		return nil, errors.New("播放地址格式无效")
 	}
-	if tvbox.ProxyParams(value) != nil {
+	if tvbox.ProxyParams(value) != nil || (text(sourceConfig["type"]) == "js" && IsCatPawMedia(value)) {
 		address, err := SourceMedia(registry, sourceConfig, value, headerMap(object["header"]), text(object["format"]))
 		if err != nil {
 			return nil, err

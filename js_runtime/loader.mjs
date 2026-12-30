@@ -1,9 +1,16 @@
 // Used by registerHooks (synchronous) and module.register (asynchronous).
 import {readFileSync} from 'node:fs';
-import {createRequire} from 'node:module';
 
 const host = new URL('../js_host.mjs', import.meta.url).href;
-const axios = new URL('./axios.mjs', import.meta.url).href;
+const bundled = new Map([
+  ['axios', './axios.mjs'],
+  ['cheerio', './cheerio.mjs'],
+  ['@catpaw/pan', './pan.mjs'],
+  ['@catpaw/pans', './pans.mjs'],
+  ['@catpaw/quark', './quark.mjs'],
+  ['acorn', './acorn.mjs'],
+  ['tough-cookie', './tough-cookie.mjs']
+]);
 
 export function resolve(specifier, context, nextResolve) {
   // Standalone .js sources can be outside a package or in a CommonJS project.
@@ -14,14 +21,18 @@ export function resolve(specifier, context, nextResolve) {
       return {url: specifier, format: 'module', shortCircuit: true};
     }
   }
-  if (specifier === 'axios' && context.parentURL?.startsWith('file:')) {
-    try {
-      createRequire(context.parentURL).resolve(specifier);
-    } catch (error) {
-      if (error.code === 'MODULE_NOT_FOUND') {
-        return {url: axios, shortCircuit: true};
-      }
-    }
+  const fallback = bundled.get(specifier);
+  if (!fallback || !context.parentURL?.startsWith('file:')) return nextResolve(specifier, context);
+
+  // Resolve with the source's own ESM conditions first, including import-only packages.
+  function onMissing(error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+    return {url: new URL(fallback, import.meta.url).href, shortCircuit: true};
   }
-  return nextResolve(specifier, context);
+  try {
+    const result = nextResolve(specifier, context);
+    return result.then ? result.catch(onMissing) : result;
+  } catch (error) {
+    return onMissing(error);
+  }
 }
